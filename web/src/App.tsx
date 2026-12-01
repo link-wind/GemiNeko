@@ -31,6 +31,8 @@ const Settings = lazy(() => import('./pages/Settings'))
 const ExternalEpisodes = lazy(() => import('./pages/ExternalEpisodes'))
 const ExternalWatch = lazy(() => import('./pages/ExternalWatch'))
 const BrowseWatch = lazy(() => import('./pages/BrowseWatch'))
+const TopRanking = lazy(() => import('./pages/TopRanking'))
+const About = lazy(() => import('./pages/About'))
 
 const NAV_ENTRIES = [
   { to: '/', label: '番剧' },
@@ -46,13 +48,14 @@ const PAGE_TITLES: Array<[RegExp, string]> = [
   [/^\/index$/, pageTitle('高分日漫、国漫、韩漫番剧索引与评分排行')],
   [/^\/anime$/, pageTitle('高分日漫、国漫、韩漫番剧索引与评分排行')],
   [/^\/schedule$/, pageTitle('每周新番时刻表与放送日历')],
+  [/^\/about$/, pageTitle('关于 GemiNeko（杰米猫）与新番日历订阅指南')],
   [/^\/me$/, pageTitle('个人空间')],
   [/^\/search$/, pageTitle('搜索')],
   [/^\/settings$/, pageTitle('设置')],
 ]
 
-/** 这些动态详情/播放/阅读路由由页面组件自行设置作品名称标题，App 不再在父级 effect 覆盖。 */
-const SELF_TITLED_ROUTES = /^\/(catalog|browse|watch|works|manga\/|manga-ext|read\/)/
+/** 这些动态详情/播放/阅读/榜单路由由页面组件自行设置作品名称标题，App 不再在父级 effect 覆盖。 */
+const SELF_TITLED_ROUTES = /^\/(catalog|browse|watch|works|manga\/|manga-ext|read\/|top\/)/
 
 function currentTheme(): 'dark' | 'light' {
   return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
@@ -231,6 +234,8 @@ export default function App() {
           <Route path="/manga-ext/read/:chapterId" element={<ExternalMangaReader />} />
           <Route path="/manga-ext/:mangaId" element={<ExternalMangaDetail />} />
           <Route path="/schedule" element={<Schedule />} />
+          <Route path="/top/:slug" element={<TopRanking />} />
+          <Route path="/about" element={<About />} />
           <Route path="/catalog/:id" element={<CatalogDetail />} />
           <Route path="/works/:id" element={<WorkDetail />} />
           <Route path="/read/:revisionId" element={<Reader />} />
@@ -297,20 +302,24 @@ function Footer() {
           <p className="muted">杰米猫 · 私人番剧与漫画空间 · 简洁无广告</p>
         </div>
         <div className="footer-col">
-          <h3>发现内容</h3>
-          <NavLink to="/">番剧</NavLink>
-          <NavLink to="/manga">漫画</NavLink>
-          <NavLink to="/index">番剧与漫画索引</NavLink>
-          <NavLink to="/schedule">新番时刻表</NavLink>
+          <h3>发现与榜单</h3>
+          <NavLink to="/">番剧首页</NavLink>
+          <NavLink to="/manga">漫画精选</NavLink>
+          <NavLink to="/schedule">每周新番时刻表</NavLink>
+          <NavLink to="/top/anime-jp">高分日番榜</NavLink>
+          <NavLink to="/top/manga-jp">高分日漫榜</NavLink>
         </div>
         <div className="footer-col">
           <h3>个人空间</h3>
           <NavLink to="/me?space=anime">动画空间</NavLink>
           <NavLink to="/me?space=manga">漫画空间</NavLink>
           <NavLink to="/me?tab=history">足迹历史</NavLink>
+          <NavLink to="/top/manga-cn">高分国漫榜</NavLink>
+          <NavLink to="/top/manga-kr">高分韩漫榜</NavLink>
         </div>
         <div className="footer-col">
-          <h3>账号与搜索</h3>
+          <h3>指南与设置</h3>
+          <NavLink to="/about">关于与日历教程</NavLink>
           <NavLink to="/search">全站搜索</NavLink>
           <NavLink to="/settings">账号与设置</NavLink>
         </div>

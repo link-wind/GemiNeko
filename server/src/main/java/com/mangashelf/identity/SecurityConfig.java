@@ -60,10 +60,12 @@ public class SecurityConfig {
                                 "/api/v1/auth/register", "/api/v1/auth/login")
                         .permitAll()
                         .requestMatchers(org.springframework.http.HttpMethod.GET,
-                                "/robots.txt", "/sitemap.xml", "/api/v1/seo/render")
+                                "/robots.txt", "/sitemap.xml", "/llms.txt", "/indexnow-key.txt",
+                                "/api/v1/seo/render", "/api/v1/seo/stats", "/api/v1/seo/rankings/*")
                         .permitAll()
                         .requestMatchers(org.springframework.http.HttpMethod.HEAD,
-                                "/robots.txt", "/sitemap.xml", "/api/v1/seo/render")
+                                "/robots.txt", "/sitemap.xml", "/llms.txt", "/indexnow-key.txt",
+                                "/api/v1/seo/render", "/api/v1/seo/stats", "/api/v1/seo/rankings/*")
                         .permitAll()
                         // 访客浏览（DESIGN 3.1/3.2）：公开内容的只读端点无需登录。
                         // 数据层保证访客（viewerId=全零）只见 PUBLIC+PUBLISHED 内容。

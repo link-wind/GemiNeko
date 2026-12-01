@@ -1,5 +1,8 @@
 User-agent: *
 Allow: /
+Allow: /llms.txt
+Allow: /top/
+Allow: /about
 Allow: /api/v1/bangumi-covers/
 Allow: /api/v1/catalog-covers/
 Disallow: /api/
@@ -13,5 +16,17 @@ Disallow: /read/
 Disallow: /watch/
 Disallow: /browse/
 Disallow: /manga-ext/read/
+
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: ChatGPT-User
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: ClaudeBot
+Allow: /
 
 Sitemap: /sitemap.xml

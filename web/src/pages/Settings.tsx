@@ -504,12 +504,29 @@ function RankingMaintenanceCard() {
     } finally { setBusy(null) }
   }
 
+  async function pushIndexNow() {
+    setBusy('indexnow')
+    setStatusMsg('正在向 IndexNow 推送全站核心页面、高分榜单与最新热门条目…')
+    try {
+      const res = await api.post<{
+        submittedCount: number; httpStatus: number; host: string; keyLocation: string
+      }>('/api/v1/admin/seo/indexnow')
+      const msg = `IndexNow 推送成功（HTTP ${res.httpStatus}）：已通知 ${res.host} 下 ${res.submittedCount} 个重点页面更新`
+      setStatusMsg(msg)
+      showToast(msg, 'success')
+    } catch (e) {
+      const msg = e instanceof Error ? `IndexNow 推送失败：${e.message}` : 'IndexNow 推送失败'
+      setStatusMsg(msg)
+      showToast(msg, 'error')
+    } finally { setBusy(null) }
+  }
+
   return (
     <section className="set-card">
       <div className="set-card-head">
-        <h2>评分、地区与推荐排序维护</h2>
+        <h2>评分、地区与 SEO / GEO 维护</h2>
         <p className="muted">
-          按「日本 → 国产 → 韩国 → 海外」分层维护索引排序，从 Bangumi、AniList 与哔哩官方地区榜自动补齐真实评分与国家地区。
+          按「日本 → 国产 → 韩国 → 海外」分层维护索引排序，从 Bangumi、AniList 与哔哩官方地区榜自动补齐真实评分与地区；更新后可一键通过 IndexNow 通知 Bing 与 AI 搜索引擎刷新收录。
         </p>
       </div>
       {statusMsg && <div className="set-status-note">{statusMsg}</div>}
@@ -522,6 +539,9 @@ function RankingMaintenanceCard() {
         </button>
         <button type="button" className="ghost pill" onClick={() => void recompute()} disabled={busy !== null}>
           <RefreshCw size={14} />{busy === 'recompute' ? '重算中…' : '重算全站推荐分'}
+        </button>
+        <button type="button" className="ghost pill" onClick={() => void pushIndexNow()} disabled={busy !== null}>
+          <RefreshCw size={14} />{busy === 'indexnow' ? '推送中…' : '推送 IndexNow 收录'}
         </button>
       </div>
     </section>
