@@ -5,6 +5,7 @@ import org.springframework.amqp.core.BindingBuilder;
 import org.springframework.amqp.core.DirectExchange;
 import org.springframework.amqp.core.Queue;
 import org.springframework.amqp.core.QueueBuilder;
+import org.springframework.amqp.core.TopicExchange;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.amqp.support.converter.JacksonJsonMessageConverter;
@@ -23,9 +24,11 @@ public class RabbitTopologyConfig {
 
     public static final String JOBS_EXCHANGE = "mangashelf.jobs";
     public static final String JOBS_DLX = "mangashelf.jobs.dlx";
+    public static final String EVENTS_EXCHANGE = "mangashelf.events";
     public static final String QUEUE_CONTENT_PROCESS = "content.process";
     public static final String QUEUE_CONTENT_RESOLVE = "content.resolve";
     public static final String QUEUE_CONTENT_INDEX = "content.index";
+    public static final String QUEUE_DOMAIN_SEARCH_SYNC = "domain.search.sync";
     public static final String QUEUE_CONTENT_DLQ = "content.dlq";
 
     @Bean
@@ -85,6 +88,34 @@ public class RabbitTopologyConfig {
     @Bean
     public Binding contentIndexBinding(DirectExchange jobsExchange, Queue contentIndexQueue) {
         return BindingBuilder.bind(contentIndexQueue).to(jobsExchange).with(QUEUE_CONTENT_INDEX);
+    }
+
+    @Bean
+    public TopicExchange domainEventsExchange() {
+        return new TopicExchange(EVENTS_EXCHANGE, true, false);
+    }
+
+    @Bean
+    public Queue domainSearchSyncQueue() {
+        return QueueBuilder.durable(QUEUE_DOMAIN_SEARCH_SYNC)
+                .deadLetterExchange(JOBS_DLX)
+                .deadLetterRoutingKey(QUEUE_CONTENT_DLQ)
+                .build();
+    }
+
+    @Bean
+    public Binding domainSearchSyncCatalogBinding(TopicExchange domainEventsExchange, Queue domainSearchSyncQueue) {
+        return BindingBuilder.bind(domainSearchSyncQueue).to(domainEventsExchange).with("catalog.#");
+    }
+
+    @Bean
+    public Binding domainSearchSyncAnimationBinding(TopicExchange domainEventsExchange, Queue domainSearchSyncQueue) {
+        return BindingBuilder.bind(domainSearchSyncQueue).to(domainEventsExchange).with("animation.#");
+    }
+
+    @Bean
+    public Binding domainSearchSyncExternalBinding(TopicExchange domainEventsExchange, Queue domainSearchSyncQueue) {
+        return BindingBuilder.bind(domainSearchSyncQueue).to(domainEventsExchange).with("external.#");
     }
 
     @Bean

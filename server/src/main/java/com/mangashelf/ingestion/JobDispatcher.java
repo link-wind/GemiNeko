@@ -69,10 +69,17 @@ public class JobDispatcher {
     void dispatch(OutboxRepository.OutboxEvent event) {
         long startNs = System.nanoTime();
         try {
-            JobMessage message = objectMapper.readValue(event.payload(), JobMessage.class);
             CorrelationData correlation = new CorrelationData(String.valueOf(event.id()));
-            rabbit.convertAndSend(RabbitTopologyConfig.JOBS_EXCHANGE,
-                    queueForKind(message.kind()), message, correlation);
+            if (OutboxRepository.KIND_DOMAIN.equals(event.eventKind())) {
+                DomainEventMessage domainEvent = objectMapper.readValue(event.payload(), DomainEventMessage.class);
+                String routingKey = (event.eventType() != null && !event.eventType().isBlank())
+                        ? event.eventType() : domainEvent.eventType();
+                rabbit.convertAndSend(RabbitTopologyConfig.EVENTS_EXCHANGE, routingKey, domainEvent, correlation);
+            } else {
+                JobMessage message = objectMapper.readValue(event.payload(), JobMessage.class);
+                rabbit.convertAndSend(RabbitTopologyConfig.JOBS_EXCHANGE,
+                        queueForKind(message.kind()), message, correlation);
+            }
             CorrelationData.Confirm confirm = correlation.getFuture()
                     .get(CONFIRM_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             metrics.recordOutboxConfirm(Duration.ofNanos(System.nanoTime() - startNs));

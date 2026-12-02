@@ -21,11 +21,15 @@ import org.springframework.transaction.annotation.Transactional;
 @Repository
 public class OutboxRepository {
 
+    public static final String KIND_JOB = "JOB";
+    public static final String KIND_DOMAIN = "DOMAIN";
+
     private final JdbcTemplate jdbc;
     private final RowMapper<OutboxEvent> mapper = new DataClassRowMapper<>(OutboxEvent.class);
 
-    public record OutboxEvent(long id, UUID jobId, int dispatchNo, String payload, String status,
-                              int attempts, Instant nextAttemptAt, UUID leaseToken) {
+    public record OutboxEvent(long id, UUID jobId, int dispatchNo, String eventKind, String eventType,
+                              String payload, String status, int attempts,
+                              Instant nextAttemptAt, UUID leaseToken) {
     }
 
     public OutboxRepository(JdbcTemplate jdbc) {
@@ -47,6 +51,18 @@ public class OutboxRepository {
                 INSERT INTO outbox_events (job_id, dispatch_no, payload, next_attempt_at)
                 VALUES (?, ?, ?::jsonb, now() + make_interval(secs => ?))
                 """, jobId, dispatchNo, payload, delaySeconds);
+    }
+
+    /** 通用领域事件待派发记录（与业务状态变更同事务写入）。 */
+    public void insertDomainEvent(UUID eventId, String eventType, int schemaVersion,
+                                  String aggregateType, UUID aggregateId, long aggregateVersion,
+                                  String payload) {
+        jdbc.update("""
+                INSERT INTO outbox_events
+                    (event_kind, event_id, event_type, schema_version,
+                     aggregate_type, aggregate_id, aggregate_version, payload)
+                VALUES ('DOMAIN', ?, ?, ?, ?, ?, ?, ?::jsonb)
+                """, eventId, eventType, schemaVersion, aggregateType, aggregateId, aggregateVersion, payload);
     }
 
     /**
@@ -71,7 +87,7 @@ public class OutboxRepository {
                         LIMIT ?
                         FOR UPDATE SKIP LOCKED
                  )
-                RETURNING id, job_id, dispatch_no, payload, status, attempts, next_attempt_at, lease_token
+                RETURNING id, job_id, dispatch_no, event_kind, event_type, payload, status, attempts, next_attempt_at, lease_token
                 """, mapper, UUID.randomUUID(), leaseSeconds, limit);
     }
 

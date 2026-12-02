@@ -2,6 +2,8 @@ package com.mangashelf.catalog;
 
 import com.mangashelf.config.ApiException;
 import com.mangashelf.identity.CurrentUser;
+import com.mangashelf.ingestion.DomainEventMessage;
+import com.mangashelf.ingestion.DomainEventPublisher;
 import com.mangashelf.ingestion.Job;
 import com.mangashelf.ingestion.JobCreationService;
 import com.mangashelf.storage.AssetAccessService;
@@ -35,15 +37,17 @@ public class CatalogService {
     private final CatalogRepository catalog;
     private final AssetAccessService assetAccess;
     private final JobCreationService jobCreation;
+    private final DomainEventPublisher domainEvents;
     private final PresignService presign;
     private final TransactionTemplate tx;
 
     public CatalogService(CatalogRepository catalog, AssetAccessService assetAccess,
-                          JobCreationService jobCreation, PresignService presign,
-                          TransactionTemplate tx) {
+                          JobCreationService jobCreation, DomainEventPublisher domainEvents,
+                          PresignService presign, TransactionTemplate tx) {
         this.catalog = catalog;
         this.assetAccess = assetAccess;
         this.jobCreation = jobCreation;
+        this.domainEvents = domainEvents;
         this.presign = presign;
         this.tx = tx;
     }
@@ -51,7 +55,12 @@ public class CatalogService {
     // ── 作品 ──
 
     public Work createWork(CurrentUser user, String title, String description) {
-        UUID id = catalog.insertWork(user.id(), title, description);
+        UUID id = tx.execute(status -> {
+            UUID workId = catalog.insertWork(user.id(), title, description);
+            domainEvents.publish("catalog.work.created", DomainEventMessage.AGGREGATE_WORK,
+                    workId, DomainEventMessage.ACTION_UPSERT);
+            return workId;
+        });
         log.info("work {} created by {}", id, user.id());
         return catalog.findWork(id).orElseThrow();
     }
@@ -130,7 +139,11 @@ public class CatalogService {
         if (!"rtl".equals(direction) && !"ltr".equals(direction)) {
             throw new ApiException(400, "INVALID_READING_DIRECTION", "readingDirection 只能为 rtl 或 ltr。");
         }
-        catalog.updateWork(workId, title, description, visibility, direction);
+        tx.executeWithoutResult(status -> {
+            catalog.updateWork(workId, title, description, visibility, direction);
+            domainEvents.publish("catalog.work.updated", DomainEventMessage.AGGREGATE_WORK,
+                    workId, DomainEventMessage.ACTION_UPSERT);
+        });
         return catalog.findWork(workId).orElseThrow();
     }
 
@@ -140,13 +153,21 @@ public class CatalogService {
         if (catalog.countPublishedChapters(workId) == 0) {
             throw new ApiException(409, "NO_PUBLISHED_CONTENT", "作品还没有已发布的章节版本。");
         }
-        catalog.updateWorkStatus(workId, Work.STATUS_PUBLISHED);
+        tx.executeWithoutResult(status -> {
+            catalog.updateWorkStatus(workId, Work.STATUS_PUBLISHED);
+            domainEvents.publish("catalog.work.published", DomainEventMessage.AGGREGATE_WORK,
+                    workId, DomainEventMessage.ACTION_UPSERT);
+        });
         return catalog.findWork(workId).orElseThrow();
     }
 
     public Work withdrawWork(CurrentUser user, UUID workId) {
         requireOwnedWork(user, workId);
-        catalog.updateWorkStatus(workId, Work.STATUS_WITHDRAWN);
+        tx.executeWithoutResult(status -> {
+            catalog.updateWorkStatus(workId, Work.STATUS_WITHDRAWN);
+            domainEvents.publish("catalog.work.withdrawn", DomainEventMessage.AGGREGATE_WORK,
+                    workId, DomainEventMessage.ACTION_UPSERT);
+        });
         return catalog.findWork(workId).orElseThrow();
     }
 
@@ -366,7 +387,11 @@ public class CatalogService {
         if (workId == null || description == null || description.isBlank()) {
             return;
         }
-        catalog.updateWorkDescription(workId, description);
+        tx.executeWithoutResult(status -> {
+            catalog.updateWorkDescription(workId, description);
+            domainEvents.publish("catalog.work.updated", DomainEventMessage.AGGREGATE_WORK,
+                    workId, DomainEventMessage.ACTION_UPSERT);
+        });
     }
 
     /** 供跨模块物化/导出/检索调用的公开只读与建作品门面（ADR-001：禁止跨模块直连 CatalogRepository）。 */

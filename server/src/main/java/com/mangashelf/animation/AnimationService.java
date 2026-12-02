@@ -5,6 +5,8 @@ import com.mangashelf.catalog.ChapterRevision;
 import com.mangashelf.config.ApiException;
 import com.mangashelf.config.JdbcTime;
 import com.mangashelf.identity.CurrentUser;
+import com.mangashelf.ingestion.DomainEventMessage;
+import com.mangashelf.ingestion.DomainEventPublisher;
 import com.mangashelf.ingestion.Job;
 import com.mangashelf.ingestion.JobCreationService;
 import com.mangashelf.storage.Asset;
@@ -43,18 +45,21 @@ public class AnimationService {
     private final AssetAccessService assetAccess;
     private final CatalogService catalogService;
     private final JobCreationService jobCreation;
+    private final DomainEventPublisher domainEvents;
     private final PresignService presign;
     private final TransactionTemplate tx;
     private final org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     public AnimationService(AnimationRepository animations, AssetAccessService assetAccess,
                             CatalogService catalogService,
-                            JobCreationService jobCreation, PresignService presign,
+                            JobCreationService jobCreation, DomainEventPublisher domainEvents,
+                            PresignService presign,
                             TransactionTemplate tx, org.springframework.jdbc.core.JdbcTemplate jdbc) {
         this.animations = animations;
         this.assetAccess = assetAccess;
         this.catalogService = catalogService;
         this.jobCreation = jobCreation;
+        this.domainEvents = domainEvents;
         this.presign = presign;
         this.tx = tx;
         this.jdbc = jdbc;
@@ -67,10 +72,15 @@ public class AnimationService {
     }
 
     public Animation create(CurrentUser user, String title, String description, String visibility) {
-        UUID id = animations.insertAnimation(user.id(), title, description);
-        if (visibility != null && !Animation.VISIBILITY_PRIVATE.equals(visibility)) {
-            jdbc.update("UPDATE animations SET visibility = ? WHERE id = ?", visibility, id);
-        }
+        UUID id = tx.execute(status -> {
+            UUID animId = animations.insertAnimation(user.id(), title, description);
+            if (visibility != null && !Animation.VISIBILITY_PRIVATE.equals(visibility)) {
+                jdbc.update("UPDATE animations SET visibility = ? WHERE id = ?", visibility, animId);
+            }
+            domainEvents.publish("animation.created", DomainEventMessage.AGGREGATE_ANIMATION,
+                    animId, DomainEventMessage.ACTION_UPSERT);
+            return animId;
+        });
         log.info("animation {} created by {}", id, user.id());
         return animations.findAnimation(id).orElseThrow();
     }
@@ -323,6 +333,8 @@ public class AnimationService {
             if (!Animation.STATUS_PUBLISHED.equals(animation.status())) {
                 animations.updateAnimationStatus(animation.id(), Animation.STATUS_PUBLISHED);
             }
+            domainEvents.publish("animation.published", DomainEventMessage.AGGREGATE_ANIMATION,
+                    animation.id(), DomainEventMessage.ACTION_UPSERT);
             log.info("animation revision {} published for {}", revisionId, animation.id());
             return animations.findRevision(revisionId).orElseThrow();
         });
@@ -348,10 +360,14 @@ public class AnimationService {
                 && !Animation.VISIBILITY_PUBLIC.equals(visibility)) {
             throw new ApiException(400, "INVALID_VISIBILITY", "visibility 只能为 PRIVATE 或 PUBLIC。");
         }
-        jdbc.update("""
-                UPDATE animations SET title = ?, description = ?, visibility = ?, updated_at = now()
-                WHERE id = ?
-                """, title, description, visibility, animationId);
+        tx.executeWithoutResult(status -> {
+            jdbc.update("""
+                    UPDATE animations SET title = ?, description = ?, visibility = ?, updated_at = now()
+                    WHERE id = ?
+                    """, title, description, visibility, animationId);
+            domainEvents.publish("animation.updated", DomainEventMessage.AGGREGATE_ANIMATION,
+                    animationId, DomainEventMessage.ACTION_UPSERT);
+        });
         return animations.findAnimation(animationId).orElseThrow();
     }
 
@@ -359,7 +375,11 @@ public class AnimationService {
 
     public Animation withdraw(CurrentUser user, UUID animationId) {
         requireOwnedAnimation(user, animationId);
-        animations.updateAnimationStatus(animationId, Animation.STATUS_WITHDRAWN);
+        tx.executeWithoutResult(status -> {
+            animations.updateAnimationStatus(animationId, Animation.STATUS_WITHDRAWN);
+            domainEvents.publish("animation.withdrawn", DomainEventMessage.AGGREGATE_ANIMATION,
+                    animationId, DomainEventMessage.ACTION_UPSERT);
+        });
         return animations.findAnimation(animationId).orElseThrow();
     }
 

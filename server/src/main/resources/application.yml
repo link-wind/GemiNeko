@@ -79,6 +79,9 @@ mangashelf:
     recovery-interval-ms: 10000
     max-dispatch-attempts: 5
 
+  events:
+    search-sync-enabled: ${MANGASHELF_EVENTS_SEARCH_SYNC_ENABLED:true}
+
   bangumi:
     enabled: ${MANGASHELF_BANGUMI_ENABLED:true}
     proxy: ${MANGASHELF_BANGUMI_PROXY:}

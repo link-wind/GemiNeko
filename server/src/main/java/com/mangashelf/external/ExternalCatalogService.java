@@ -4,6 +4,8 @@ import com.mangashelf.catalog.CatalogService;
 import com.mangashelf.config.ApiException;
 import com.mangashelf.config.HotspotCache;
 import com.mangashelf.identity.CurrentUser;
+import com.mangashelf.ingestion.DomainEventMessage;
+import com.mangashelf.ingestion.DomainEventPublisher;
 import com.mangashelf.ingestion.Job;
 import com.mangashelf.ingestion.JobCreationService;
 import org.springframework.stereotype.Service;
@@ -27,6 +29,7 @@ public class ExternalCatalogService {
     private final ExternalRepository externals;
     private final CatalogService catalogService;
     private final JobCreationService jobCreation;
+    private final DomainEventPublisher domainEvents;
     private final TransactionTemplate tx;
     private final ObjectMapper objectMapper;
     private final org.springframework.jdbc.core.JdbcTemplate jdbc;
@@ -39,6 +42,7 @@ public class ExternalCatalogService {
     @org.springframework.beans.factory.annotation.Autowired
     public ExternalCatalogService(ExternalCatalogRepository catalogItems, ExternalRepository externals,
                                   CatalogService catalogService, JobCreationService jobCreation,
+                                  DomainEventPublisher domainEvents,
                                   TransactionTemplate tx, ObjectMapper objectMapper,
                                   org.springframework.jdbc.core.JdbcTemplate jdbc,
                                   HotspotCache hotspotCache,
@@ -48,6 +52,7 @@ public class ExternalCatalogService {
         this.externals = externals;
         this.catalogService = catalogService;
         this.jobCreation = jobCreation;
+        this.domainEvents = domainEvents;
         this.tx = tx;
         this.objectMapper = objectMapper;
         this.jdbc = jdbc;
@@ -61,7 +66,7 @@ public class ExternalCatalogService {
                            TransactionTemplate tx, ObjectMapper objectMapper,
                            org.springframework.jdbc.core.JdbcTemplate jdbc,
                            HotspotCache hotspotCache) {
-        this(catalogItems, externals, catalogService, jobCreation, tx, objectMapper, jdbc, hotspotCache, null, null);
+        this(catalogItems, externals, catalogService, jobCreation, null, tx, objectMapper, jdbc, hotspotCache, null, null);
     }
 
     // ── 同步 ──
@@ -565,6 +570,12 @@ public class ExternalCatalogService {
                 }
             }
             catalogItems.markMaterialized(itemId, wid);
+            if (domainEvents != null) {
+                domainEvents.publish("catalog.work.created", DomainEventMessage.AGGREGATE_WORK,
+                        wid, DomainEventMessage.ACTION_UPSERT);
+                domainEvents.publish("external.anime_catalog.materialized",
+                        DomainEventMessage.AGGREGATE_ANIME_CATALOG, itemId, DomainEventMessage.ACTION_UPSERT);
+            }
             return new Materialized(wid, true);
         });
     }

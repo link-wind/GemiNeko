@@ -54,6 +54,115 @@ public class SearchDocumentSyncService {
         return new SyncSummary(w, a, ac, mc, model != null);
     }
 
+    /** 按单个聚合增量刷新 search_documents（实时读取权威状态；记录不存在时清理索引行）。 */
+    public boolean syncByAggregate(String aggregateType, UUID targetId, boolean computeEmbedding) {
+        if (aggregateType == null || targetId == null) {
+            return false;
+        }
+        EmbeddingModel model = computeEmbedding ? embeddingModelProvider.getIfAvailable() : null;
+        return switch (aggregateType) {
+            case SearchDocumentRepository.TYPE_WORK -> syncWork(targetId, model);
+            case SearchDocumentRepository.TYPE_ANIMATION -> syncAnimation(targetId, model);
+            case SearchDocumentRepository.TYPE_ANIME_CATALOG -> syncAnimeCatalogItem(targetId, model);
+            case SearchDocumentRepository.TYPE_MANGA_CATALOG -> syncMangaCatalogItem(targetId, model);
+            default -> false;
+        };
+    }
+
+    public boolean syncWork(UUID workId, boolean computeEmbedding) {
+        return syncWork(workId, computeEmbedding ? embeddingModelProvider.getIfAvailable() : null);
+    }
+
+    private boolean syncWork(UUID workId, EmbeddingModel model) {
+        List<SearchDocumentRepository.DocumentUpsert> list = jdbc.query("""
+                SELECT id, owner_id, title, COALESCE(description, '') AS description, visibility, status
+                  FROM works
+                 WHERE id = ?
+                """, (rs, i) -> {
+            String title = rs.getString("title");
+            String desc = rs.getString("description");
+            boolean isPublic = "PUBLIC".equals(rs.getString("visibility"))
+                    && "PUBLISHED".equals(rs.getString("status"));
+            return toUpsert(SearchDocumentRepository.TYPE_WORK, rs.getObject("id", UUID.class),
+                    rs.getObject("owner_id", UUID.class), isPublic, title, "", desc, "站内作品", model);
+        }, workId);
+        if (list.isEmpty()) {
+            return docs.deleteByTarget(SearchDocumentRepository.TYPE_WORK, workId) > 0;
+        }
+        docs.upsert(list.getFirst());
+        return true;
+    }
+
+    private boolean syncAnimation(UUID animationId, EmbeddingModel model) {
+        List<SearchDocumentRepository.DocumentUpsert> list = jdbc.query("""
+                SELECT id, owner_id, title, COALESCE(description, '') AS description, visibility, status
+                  FROM animations
+                 WHERE id = ?
+                """, (rs, i) -> {
+            String title = rs.getString("title");
+            String desc = rs.getString("description");
+            boolean isPublic = "PUBLIC".equals(rs.getString("visibility"))
+                    && "PUBLISHED".equals(rs.getString("status"));
+            return toUpsert(SearchDocumentRepository.TYPE_ANIMATION, rs.getObject("id", UUID.class),
+                    rs.getObject("owner_id", UUID.class), isPublic, title, "", desc, "站内动画", model);
+        }, animationId);
+        if (list.isEmpty()) {
+            return docs.deleteByTarget(SearchDocumentRepository.TYPE_ANIMATION, animationId) > 0;
+        }
+        docs.upsert(list.getFirst());
+        return true;
+    }
+
+    private boolean syncAnimeCatalogItem(UUID itemId, EmbeddingModel model) {
+        List<SearchDocumentRepository.DocumentUpsert> list = jdbc.query("""
+                SELECT e.id, e.name, e.category_name, e.remarks,
+                       COALESCE(b.name, '') AS bgm_name,
+                       COALESCE(b.name_cn, '') AS bgm_name_cn,
+                       COALESCE(b.summary, '') AS bgm_summary,
+                       b.tags AS bgm_tags
+                  FROM external_catalog_items e
+                  LEFT JOIN bangumi_subjects b ON b.subject_id = e.bangumi_subject_id
+                 WHERE e.id = ?
+                """, (rs, i) -> {
+            String name = rs.getString("name");
+            String bgmName = rs.getString("bgm_name");
+            String bgmCn = rs.getString("bgm_name_cn");
+            String alt = joinDistinct(bgmCn, bgmName, name);
+            String tags = joinPgArray(rs.getArray("bgm_tags"));
+            String body = joinNonBlank(" ",
+                    rs.getString("category_name"),
+                    tags,
+                    rs.getString("bgm_summary"),
+                    rs.getString("remarks"));
+            return toUpsert(SearchDocumentRepository.TYPE_ANIME_CATALOG, rs.getObject("id", UUID.class),
+                    null, true, name, alt, body, "番剧目录", model);
+        }, itemId);
+        if (list.isEmpty()) {
+            return docs.deleteByTarget(SearchDocumentRepository.TYPE_ANIME_CATALOG, itemId) > 0;
+        }
+        docs.upsert(list.getFirst());
+        return true;
+    }
+
+    private boolean syncMangaCatalogItem(UUID itemId, EmbeddingModel model) {
+        List<SearchDocumentRepository.DocumentUpsert> list = jdbc.query("""
+                SELECT id, source, name, alt_title, remarks, tags
+                  FROM manga_catalog_items
+                 WHERE id = ?
+                """, (rs, i) -> {
+            String tags = joinPgArray(rs.getArray("tags"));
+            String body = joinNonBlank(" ", tags, rs.getString("remarks"));
+            return toUpsert(SearchDocumentRepository.TYPE_MANGA_CATALOG, rs.getObject("id", UUID.class),
+                    null, true, rs.getString("name"), rs.getString("alt_title"),
+                    body, "漫画目录·" + rs.getString("source"), model);
+        }, itemId);
+        if (list.isEmpty()) {
+            return docs.deleteByTarget(SearchDocumentRepository.TYPE_MANGA_CATALOG, itemId) > 0;
+        }
+        docs.upsert(list.getFirst());
+        return true;
+    }
+
     private int syncWorks(EmbeddingModel model) {
         List<SearchDocumentRepository.DocumentUpsert> list = jdbc.query("""
                 SELECT id, owner_id, title, COALESCE(description, '') AS description, visibility, status
