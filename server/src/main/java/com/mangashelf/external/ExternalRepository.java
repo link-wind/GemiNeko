@@ -126,11 +126,13 @@ public class ExternalRepository {
         return Boolean.TRUE.equals(exists);
     }
 
-    /** 入书库：把该目录条目的浏览态剧集收编到作品下（两者互斥，由 CHECK 约束保证）。 */
-    public int adoptEpisodes(UUID catalogItemId, UUID workId) {
+    /** 保留目录集标识和公开权限，为物化作品创建独立的绑定。 */
+    public int copyCatalogEpisodes(UUID catalogItemId, UUID workId) {
         return jdbc.update("""
-                UPDATE external_episodes SET work_id = ?, catalog_item_id = NULL
-                WHERE catalog_item_id = ?
+                INSERT INTO external_episodes
+                    (id, work_id, source_id, title, episode_url, ordinal, line_name, line_rank, episode_type)
+                SELECT gen_random_uuid(), ?, source_id, title, episode_url, ordinal, line_name, line_rank, episode_type
+                  FROM external_episodes WHERE catalog_item_id = ?
                 """, workId, catalogItemId);
     }
 
@@ -173,14 +175,18 @@ public class ExternalRepository {
     public record EpisodeTarget(UUID workId, UUID catalogItemId, int ordinal) {}
 
     /**
-     * 剧集归属：优先剧集自身的目录关联；物化后的剧集（catalog_item_id 已清空）
-     * 通过所属作品反查目录条目，使导入前后进度键一致。
+     * 剧集归属：优先剧集自身的目录关联；作品绑定通过唯一关联的目录条目复用进度。
      */
     public Optional<EpisodeTarget> episodeTarget(UUID episodeId) {
         return jdbc.query("""
                 SELECT e.work_id, COALESCE(e.catalog_item_id, c.id) AS catalog_item_id, e.ordinal
                   FROM external_episodes e
-                  LEFT JOIN external_catalog_items c ON c.work_id = e.work_id
+                  LEFT JOIN LATERAL (
+                      SELECT (array_agg(id))[1] AS id
+                        FROM external_catalog_items
+                       WHERE work_id = e.work_id
+                      HAVING count(*) = 1
+                  ) c ON true
                  WHERE e.id = ?
                 """, (rs, i) -> new EpisodeTarget(rs.getObject("work_id", UUID.class),
                 rs.getObject("catalog_item_id", UUID.class), rs.getInt("ordinal")),
@@ -261,8 +267,13 @@ public class ExternalRepository {
                         UNION ALL
                         SELECT cp.ordinal, e.line_name, cp.updated_at
                           FROM catalog_watch_progress cp
-                          JOIN external_episodes e ON e.id = cp.episode_id
-                         WHERE cp.user_id = ? AND e.work_id = ?
+                          JOIN external_catalog_items c ON c.id = cp.catalog_item_id
+                          LEFT JOIN external_episodes e ON e.id = cp.episode_id
+                         WHERE cp.user_id = ? AND c.work_id = ?
+                           AND NOT EXISTS (
+                               SELECT 1 FROM external_catalog_items other
+                                WHERE other.work_id = c.work_id AND other.id <> c.id
+                           )
                        ) x
                  ORDER BY x.updated_at DESC
                  LIMIT 1

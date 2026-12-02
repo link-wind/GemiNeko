@@ -310,7 +310,15 @@ public class ExternalCatalogRepository {
     }
 
     public Optional<ExternalCatalogItem> findItem(UUID id) {
-        return jdbc.query("""
+        return findItem(id, false);
+    }
+
+    public Optional<ExternalCatalogItem> lockItem(UUID id) {
+        return findItem(id, true);
+    }
+
+    private Optional<ExternalCatalogItem> findItem(UUID id, boolean lock) {
+        String sql = """
                 SELECT e.id, e.source_id, e.vod_id, e.name, e.cover_url, e.remarks, e.category_id, e.category_name,
                        e.play_from, e.play_groups, e.episode_count, e.work_id, e.bangumi_subject_id,
                        e.resource_updated_at, e.synced_at,
@@ -319,7 +327,8 @@ public class ExternalCatalogRepository {
                   FROM external_catalog_items e
                   LEFT JOIN bangumi_subjects b ON b.subject_id = e.bangumi_subject_id
                  WHERE e.id = ?
-                """, mapper, id).stream().findFirst();
+                """;
+        return jdbc.query(lock ? sql + " FOR UPDATE OF e" : sql, mapper, id).stream().findFirst();
     }
 
     /** 读取条目原生题材标签（规避 DataClassRowMapper 对 PgArray 的限制）。 */

@@ -17,7 +17,7 @@ interface BrowseLine { name: string; rank: number; episodes: BrowseEpisode[] }
 interface Item {
   id: string; name: string; coverUrl: string; remarks: string; episodeCount: number; workId: string | null
 }
-interface BrowseEpisodes { item: Item; lines: BrowseLine[] }
+interface BrowseEpisodes { item: Item; lines: BrowseLine[]; selectedEpisodeId?: string | null }
 
 interface CatalogDetailMeta {
   item: {
@@ -68,18 +68,27 @@ export default function BrowseWatch() {
     : undefined
 
   const { status, resumeMs, notice, resolve, saveProgress, resolving, failed } =
-    useEpisodePlayback(episodeId, nextEpisodeId)
+    useEpisodePlayback(current?.id, nextEpisodeId)
 
   useEffect(() => {
+    if (!itemId) return
+    let cancelled = false
+    setError('')
+    const query = episodeId ? `?episodeId=${encodeURIComponent(episodeId)}` : ''
     void (async () => {
-      if (!itemId) return
       try {
-        setData(await api.get<BrowseEpisodes>(`/api/v1/catalog-items/${itemId}/episodes`))
+        const loaded = await api.get<BrowseEpisodes>(`/api/v1/catalog-items/${itemId}/episodes${query}`)
+        if (cancelled) return
+        setData(loaded)
+        if (loaded.selectedEpisodeId && loaded.selectedEpisodeId !== episodeId) {
+          navigate(`/browse/${itemId}/${loaded.selectedEpisodeId}`, { replace: true })
+        }
       } catch (e) {
-        setError(e instanceof ApiError ? e.message : '加载剧集失败')
+        if (!cancelled) setError(e instanceof ApiError ? e.message : '加载剧集失败')
       }
     })()
-  }, [itemId])
+    return () => { cancelled = true }
+  }, [itemId, episodeId, navigate])
 
   useEffect(() => {
     if (!itemId) return

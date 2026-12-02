@@ -319,14 +319,19 @@ public class ExternalCatalogService {
 
     public record BrowseLine(String name, int rank, List<BrowseEpisode> episodes) {}
 
-    public record BrowseEpisodes(ExternalCatalogItem item, List<BrowseLine> lines) {}
+    public record BrowseEpisodes(ExternalCatalogItem item, List<BrowseLine> lines, UUID selectedEpisodeId) {}
 
     /** 返回目录条目的剧集（首次按线路懒生成，不创建作品）。 */
     public BrowseEpisodes browseEpisodes(CurrentUser user, UUID itemId) {
+        return browseEpisodes(user, itemId, null);
+    }
+
+    public BrowseEpisodes browseEpisodes(CurrentUser user, UUID itemId, UUID episodeId) {
         ExternalCatalogItem item = catalogItems.findItem(itemId).orElseThrow(
                 () -> new ApiException(404, "ITEM_NOT_FOUND", "目录条目不存在。"));
         ensureBrowseEpisodes(item);
         var eps = externals.listEpisodesByCatalogItem(itemId);
+        UUID selected = episodeId == null ? null : selectBrowseEpisode(item, eps, episodeId);
         var byLine = new java.util.LinkedHashMap<String, BrowseLine>();
         for (var e : eps) {
             byLine.computeIfAbsent(e.lineName(), k -> new BrowseLine(k, e.lineRank(), new ArrayList<>()))
@@ -336,7 +341,19 @@ public class ExternalCatalogService {
         var lines = byLine.values().stream()
                 .sorted(java.util.Comparator.comparingInt(BrowseLine::rank))
                 .toList();
-        return new BrowseEpisodes(rewriteCover(item), lines);
+        return new BrowseEpisodes(rewriteCover(item), lines, selected);
+    }
+
+    private UUID selectBrowseEpisode(ExternalCatalogItem item, List<ExternalEpisode> episodes, UUID requestedId) {
+        if (episodes.stream().anyMatch(e -> e.id().equals(requestedId))) {
+            return requestedId;
+        }
+        return externals.findEpisode(requestedId)
+                .filter(e -> e.workId() != null && e.workId().equals(item.workId()))
+                .flatMap(old -> episodes.stream().filter(e -> e.sourceId().equals(old.sourceId())
+                        && e.lineName().equals(old.lineName()) && e.ordinal() == old.ordinal()).findFirst())
+                .map(ExternalEpisode::id)
+                .orElseThrow(() -> new ApiException(404, "EPISODE_NOT_FOUND", "当前目录没有对应剧集。"));
     }
 
     /** 浏览态播放目标：首选线路的第一集（按 rank、ordinal）。 */
@@ -535,18 +552,12 @@ public class ExternalCatalogService {
     public record Materialized(UUID workId, boolean created) {}
 
     public Materialized materialize(CurrentUser user, UUID itemId) {
-        ExternalCatalogItem item = catalogItems.findItem(itemId).orElseThrow(
-                () -> new ApiException(404, "ITEM_NOT_FOUND", "目录条目不存在。"));
-        if (item.workId() != null) {
-            return new Materialized(item.workId(), false);
-        }
-        UUID workId = tx.execute(status -> {
-            // 行锁防并发重复物化（UNIQUE(source_id,vod_id) 行）
-            var fresh = catalogItems.findItem(itemId).orElseThrow();
-            if (fresh.workId() != null) return fresh.workId();
+        return tx.execute(status -> {
+            var fresh = catalogItems.lockItem(itemId).orElseThrow(
+                    () -> new ApiException(404, "ITEM_NOT_FOUND", "目录条目不存在。"));
+            if (fresh.workId() != null) return new Materialized(fresh.workId(), false);
             UUID wid = catalog.insertWork(user.id(), fresh.name(), fresh.remarks());
-            // 已有浏览态剧集则直接收编，避免重复解析
-            if (externals.adoptEpisodes(itemId, wid) == 0) {
+            if (externals.copyCatalogEpisodes(itemId, wid) == 0) {
                 for (var ep : parseEpisodes(fresh)) {
                     externals.insertEpisode(UUID.randomUUID(), wid, fresh.sourceId(),
                             ep.title(), ep.url(), ep.ordinal(), ep.lineName(), ep.lineRank(),
@@ -554,9 +565,8 @@ public class ExternalCatalogService {
                 }
             }
             catalogItems.markMaterialized(itemId, wid);
-            return wid;
+            return new Materialized(wid, true);
         });
-        return new Materialized(workId, true);
     }
 
     /**

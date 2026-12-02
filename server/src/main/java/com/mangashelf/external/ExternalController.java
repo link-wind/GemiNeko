@@ -418,8 +418,9 @@ public class ExternalController {
 
     @GetMapping("/catalog-items/{id}/episodes")
     public ExternalCatalogService.BrowseEpisodes browseEpisodes(@OptionalAuthUser CurrentUser user,
-                                                                @PathVariable UUID id) {
-        return catalog.browseEpisodes(user, id);
+                                                                @PathVariable UUID id,
+                                                                @RequestParam(required = false) UUID episodeId) {
+        return catalog.browseEpisodes(user, id, episodeId);
     }
 
     @PostMapping("/catalog-items/{id}/extra-lines")

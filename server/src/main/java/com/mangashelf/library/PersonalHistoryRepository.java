@@ -162,6 +162,15 @@ public class PersonalHistoryRepository {
                   JOIN works w ON w.id = p.work_id
                   LEFT JOIN external_episodes e ON e.id = p.episode_id
                  WHERE p.user_id = ?
+                   AND NOT EXISTS (
+                       SELECT 1 FROM external_catalog_items c
+                         JOIN catalog_watch_progress cp ON cp.catalog_item_id = c.id
+                        WHERE c.work_id = p.work_id AND cp.user_id = p.user_id AND cp.ordinal = p.ordinal
+                          AND NOT EXISTS (
+                              SELECT 1 FROM external_catalog_items other
+                               WHERE other.work_id = c.work_id AND other.id <> c.id
+                          )
+                   )
                 """ + order;
         Object[] args = grouped ? new Object[]{userId} : new Object[]{userId, limit};
         return jdbc.query(sql, (rs, i) -> new ActivityRow("external-watch", rs.getString("title"),

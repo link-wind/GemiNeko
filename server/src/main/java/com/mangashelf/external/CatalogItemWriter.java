@@ -91,7 +91,8 @@ public class CatalogItemWriter {
                     jdbc.update("UPDATE works SET description = ?, updated_at = now() WHERE id = ?",
                             remarks, item.workId());
                 }
-            } else if (externals.hasCatalogEpisodes(item.id())) {
+            }
+            if (externals.hasCatalogEpisodes(item.id())) {
                 List<ExternalCatalogService.Episode> parsed =
                         ExternalCatalogService.parsePlayGroups(objectMapper, groupsJson);
                 for (var ep : parsed) {
