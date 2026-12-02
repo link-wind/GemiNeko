@@ -79,6 +79,9 @@ class HybridSearchBenchmarkIT {
     record EvalQuery(String id, String split, String category, String query,
                      Map<String, Integer> relevance) {}
 
+    record HoldoutQuery(String id, String category, String query,
+                        Map<String, Integer> relevance, List<String> excluded) {}
+
     record MetricSummary(double recall5, double recall10, double mrr10, double ndcg10,
                          double coldP50Ms, double coldP95Ms, double warmP50Ms, double warmP95Ms) {}
 
@@ -220,6 +223,58 @@ class HybridSearchBenchmarkIT {
                     .anyMatch("priv-01"::equals);
             assertTrue(ownerFound, "策略 " + strategy + " 应对所有者本人正常召回私人草稿");
         }
+    }
+
+    @Test
+    void compareStrategiesOnFixedChineseHoldout() throws Exception {
+        List<HoldoutQuery> samples = objectMapper.readValue(
+                new ClassPathResource("search-eval/chinese-holdout.json").getContentAsString(StandardCharsets.UTF_8),
+                new TypeReference<>() {});
+        assertEquals(26, samples.size());
+        for (var sample : samples) {
+            assertTrue(sample.relevance().keySet().stream().allMatch(keyToTargetId::containsKey));
+            if (sample.excluded() != null) {
+                assertTrue(sample.excluded().stream().allMatch(keyToTargetId::containsKey));
+            }
+        }
+        List<HoldoutQuery> withAnswers = samples.stream().filter(sample -> !sample.relevance().isEmpty()).toList();
+        List<HoldoutQuery> noAnswer = samples.stream().filter(sample -> sample.relevance().isEmpty()).toList();
+        List<HoldoutQuery> exclusions = samples.stream().filter(sample -> sample.excluded() != null).toList();
+        var report = new StringBuilder("""
+                # 中文留出查询
+
+                | 策略 | 查询类型 | 样本 | Recall@10 | nDCG@10 | 首轮 p95 (ms) | 重放 p95 (ms) |
+                | --- | --- | ---: | ---: | ---: | ---: | ---: |
+                """);
+        var errorSummary = new StringBuilder("""
+                | 策略 | 无答案返回非空 | 排除文档进入前十 |
+                | --- | ---: | ---: |
+                """);
+        for (var strategy : HybridDocumentSearchService.Strategy.values()) {
+            for (String category : List.of("all", "alias", "plot", "typo", "exclusion")) {
+                List<EvalQuery> queries = withAnswers.stream()
+                        .filter(sample -> "all".equals(category) || category.equals(sample.category()))
+                        .map(sample -> new EvalQuery(sample.id(), "holdout", sample.category(),
+                                sample.query(), sample.relevance()))
+                        .toList();
+                var metrics = evaluateSplit(queries, strategy, HybridDocumentSearchService.SearchOptions.DEFAULT, null);
+                report.append(String.format(Locale.ROOT, "| %s | %s | %d | %.4f | %.4f | %.2f | %.2f |%n",
+                        strategy, category, queries.size(), metrics.recall10(), metrics.ndcg10(),
+                        metrics.coldP95Ms(), metrics.warmP95Ms()));
+            }
+            long falsePositives = noAnswer.stream()
+                    .filter(sample -> !searchService.search(viewerB, sample.query(), strategy, null, 10).hits().isEmpty())
+                    .count();
+            long missedExclusions = exclusions.stream()
+                    .filter(sample -> searchService.search(viewerB, sample.query(), strategy, null, 10).hits().stream()
+                            .map(hit -> targetIdToKey.getOrDefault(hit.targetId(), ""))
+                            .anyMatch(sample.excluded()::contains))
+                    .count();
+            errorSummary.append(String.format(Locale.ROOT, "| %s | %d/%d | %d/%d |%n",
+                    strategy, falsePositives, noAnswer.size(), missedExclusions, exclusions.size()));
+        }
+        report.append("\n").append(errorSummary);
+        Files.writeString(Path.of("target/chinese-search-holdout.md"), report, StandardCharsets.UTF_8);
     }
 
     @Test
