@@ -1,4 +1,4 @@
-import Hls from 'hls.js'
+import type Hls from 'hls.js'
 import {
   Maximize, Minimize, Pause, PictureInPicture2, Play, RectangleHorizontal,
   SkipForward, Volume1, Volume2, VolumeX,
@@ -204,7 +204,7 @@ export default function Player({
     v.playbackRate = speed
   }, [speed, src])
 
-  // 加载媒体源（HLS 用 hls.js，Safari 原生回退）
+  // 加载媒体源（HLS 按需懒加载 hls.js，直链 MP4 与 Safari 原生 HLS 跳过下载）
   useEffect(() => {
     const v = videoRef.current
     setPlaying(false)
@@ -213,6 +213,7 @@ export default function Player({
     setDuration(0)
     setBuffered(0)
     if (!v || !src) return
+    let cancelled = false
     let hls: Hls | null = null
     let triedCors = false
     let loaded = false
@@ -223,23 +224,35 @@ export default function Player({
       v.src = src
       v.load()
     }
-    if (kind === 'hls' && Hls.isSupported()) {
-      v.removeAttribute('crossorigin')
-      hls = new Hls({ enableWorker: true })
-      hlsRef.current = hls
-      hls.loadSource(src)
-      hls.attachMedia(v)
-      hls.on(Hls.Events.ERROR, (_e, data) => {
-        if (!data.fatal) return
-        onFatal?.()
-      })
-    } else {
+    const loadNative = () => {
       // 优先以 anonymous CORS 加载直链 MP4/原生 HLS 以支持 WebGPU/WebGL 超清；
       // 若上游未返回 CORS 头导致加载报错，自动去掉 crossOrigin 无感回退原画播放。
       triedCors = true
       v.crossOrigin = 'anonymous'
       v.addEventListener('error', onCorsFallback)
       v.src = src
+    }
+    if (kind === 'hls') {
+      void import('hls.js').then(({ default: HlsCtor }) => {
+        if (cancelled) return
+        if (HlsCtor.isSupported()) {
+          v.removeAttribute('crossorigin')
+          hls = new HlsCtor({ enableWorker: true })
+          hlsRef.current = hls
+          hls.loadSource(src)
+          hls.attachMedia(v)
+          hls.on(HlsCtor.Events.ERROR, (_e, data) => {
+            if (!data.fatal) return
+            onFatal?.()
+          })
+        } else {
+          loadNative()
+        }
+      }).catch(() => {
+        if (!cancelled) onFatal?.()
+      })
+    } else {
+      loadNative()
     }
     const tryPlay = () => {
       loaded = true
@@ -251,6 +264,7 @@ export default function Player({
     }
     v.addEventListener('loadeddata', tryPlay, { once: true })
     return () => {
+      cancelled = true
       v.removeEventListener('loadeddata', tryPlay)
       v.removeEventListener('error', onCorsFallback)
       hls?.destroy()

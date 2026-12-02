@@ -1,7 +1,7 @@
 # external-animations Specification
 
 ## Purpose
-TBD - created by archiving change implement-external-animations. Update Purpose after archive.
+定义外部动画规则源、资源目录同步与筛选、Bangumi 元数据与时刻表、直链解析与站内播放、以及跨设备观看进度与追更契约，不托管第三方视频字节。
 
 ## Requirements
 
@@ -63,7 +63,7 @@ API 角色 MUST NOT 运行浏览器。解析幂等、失败显式降级与 token
 
 ### Requirement: 资源站目录同步
 
-平台可从规则源关联的资源站 API 同步全量/增量目录到资源目录层，目录条目与
+平台 MUST 能从规则源关联的资源站 API 同步全量/增量目录到资源目录层，目录条目与
 个人书库分离。
 
 #### Scenario: 全量同步
@@ -138,7 +138,7 @@ API 角色 MUST NOT 运行浏览器。解析幂等、失败显式降级与 token
 
 ### Requirement: 资源目录仅包含动漫分类
 
-资源目录只保存动漫分类（国产/日韩/欧美/港台/海外动漫）的条目。
+资源目录 MUST 只保存动漫分类（国产/日韩/欧美/港台/海外动漫）的条目。
 
 #### Scenario: 增量同步过滤
 

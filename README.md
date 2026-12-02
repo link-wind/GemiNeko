@@ -71,10 +71,16 @@
 | 性能与检索实测 | 读路径索引+热点缓存、媒体交付（S3 直连/Range/304）、零 OCR 混合检索评测 | ✅ 已完成（2026-11-25，见 docs/validation/benchmark-*.md、audit-and-measure-media-delivery.md） |
 | Web UI 液态玻璃改版 | 样式系统拆分、通用组件、顶栏/移动导航玻璃化、核心页美化、明暗双主题 | ✅ 已完成（2026-11-25，见 docs/validation/polish-web-ui-liquid-glass.md） |
 | 访客浏览 | 公开内容对访客可读/可播/可搜，私有操作引导登录（回到 DESIGN 3.1/3.2） | ✅ 已完成（2026-11-25，见 docs/validation/polish-web-ui-liquid-glass.md §3） |
+| 元数据深化与高清体验 | 时刻表精确时段/季度/未看筛选、高清横幅封面、已看完状态、个人 `.ics` 追番日历 | ✅ 已完成（2026-11-26，见 docs/validation/enrich-metadata-status-detail-and-ics.md、polish-schedule-hd-covers-and-layout.md） |
+| 品牌升级与邮箱验证 | 品牌统一为 GemiNeko（杰米猫）、6 位邮箱验证码注册与用户名/邮箱双登录（V37） | ✅ 已完成（2026-11-27，见 docs/deploy-server.md） |
+| 播放增强与 GEO/SEO | 七色番高清备用线、浏览器端 WebGPU/WebGL 实时超清、动态 sitemap / `llms.txt` / 爬虫预渲染 | ✅ 已完成（2026-11-28–12-01，见 docs/validation/integrate-7sefun-backup-line.md） |
+| Backend V2 消费与检索 | 实时权限过滤、快解 6s 总预算、结构化失败原因、物化保旧链续播（V39）、26 条中文检索评测 | ✅ 已完成（2026-12-02，见 docs/validation/backend-v2.md、preserve-playback-resolve-errors.md） |
+| 漫画与番剧目录关联 | 外部漫画与番剧双向关联（V40）、管理员维护表单、结构化搜索字面排除词 | ✅ 已完成（2026-12-02，见 docs/validation/link-manga-anime-catalog.md） |
+| CI 门禁与前端按需拆包 | `hls.js` 动态懒加载、首屏分包优化、GitHub Actions CI、OpenSpec 严格校验清零 | ✅ 已完成（2026-12-02，见 docs/validation/harden-ci-chunking-and-spec-hygiene.md） |
 
 首个完整产品里程碑是 M3。每个里程碑开始时在 `openspec/changes/` 建立对应变更提案。
 
-**M0–M35 及后续工程与性能里程碑全部完成**，另含 Web UI 液态玻璃改版与访客浏览能力。
+**M0–M35、Backend V2、目录双向关联及工程收口里程碑全部完成**，含 GemiNeko 液态玻璃改版、访客浏览、实时超清与 CI 自动化门禁。
 验证记录见 `docs/validation/`，部署见 `docs/deploy-server.md` 与下方本地开发。
 
 ## 本地开发
@@ -159,7 +165,11 @@ export JAVA_HOME="/opt/homebrew/opt/openjdk@25/libexec/openjdk.jdk/Contents/Home
 - **一键复现命令**：
 
 ```bash
-cd server && ./mvnw test                                       # 58/58（48 单测 + 8 故障注入 IT + 2 Hybrid Search IT）
+cd server && ./mvnw -B test -Dtest='*Test'                     # 后端非容器单测（CI 快速门禁）
+cd server && ./mvnw -B test                                    # 全量 120 项（含 PostgreSQL/RabbitMQ 故障注入与混合检索 IT）
+python3 -m unittest discover -s processing/tests -v            # Python 固定任务协议与快解单测
+npm --prefix web run build                                     # 前端类型检查与按需分包构建
+openspec validate --all --strict --no-interactive              # OpenSpec 全库严格校验
 python3 scripts/bench/run_load_bench.py --base http://127.0.0.1:8080 --vus 24 --duration 12
 # 或使用 k6：k6 run -e BASE_URL=http://127.0.0.1:8080 scripts/bench/k6-workload.js
 # 媒体交付实测（合规自生成素材）：processing/.venv/bin/python scripts/bench/run_media_bench.py --mode prepare --fixture /tmp/fx.json
