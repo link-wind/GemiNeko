@@ -18,9 +18,13 @@ import static org.mockito.Mockito.when;
 
 class SeoControllerTest {
 
+    private static SeoController controllerFor(JdbcTemplate jdbc) {
+        return new SeoController(new SeoRenderService(new SeoRepository(jdbc)));
+    }
+
     @Test
     void robotsAllowsAiSearchBotsAndPublicCovers() {
-        SeoController controller = new SeoController(mock(JdbcTemplate.class));
+        SeoController controller = controllerFor(mock(JdbcTemplate.class));
         MockHttpServletRequest req = new MockHttpServletRequest("GET", "/robots.txt");
         req.addHeader("X-Forwarded-Proto", "https, http");
         req.addHeader("X-Forwarded-Host", "gemineko.top");
@@ -55,7 +59,7 @@ class SeoControllerTest {
     void sitemapIncludesTopRankingsAndAboutPages() {
         JdbcTemplate jdbc = mock(JdbcTemplate.class);
         when(jdbc.query(anyString(), any(RowMapper.class))).thenReturn(List.of());
-        SeoController controller = new SeoController(jdbc);
+        SeoController controller = controllerFor(jdbc);
 
         MockHttpServletRequest req = new MockHttpServletRequest("GET", "/sitemap.xml");
         req.addHeader("X-Forwarded-Proto", "https");
@@ -78,7 +82,7 @@ class SeoControllerTest {
         JdbcTemplate jdbc = mock(JdbcTemplate.class);
         when(jdbc.queryForObject(anyString(), eq(Long.class))).thenReturn(7518L, 10048L, 42L);
         when(jdbc.query(anyString(), any(RowMapper.class), any(Object[].class))).thenReturn(List.of());
-        SeoController controller = new SeoController(jdbc);
+        SeoController controller = controllerFor(jdbc);
 
         MockHttpServletRequest req = new MockHttpServletRequest("GET", "/llms.txt");
         req.addHeader("X-Forwarded-Proto", "https");
@@ -102,7 +106,7 @@ class SeoControllerTest {
         when(jdbc.queryForObject(anyString(), eq(Long.class))).thenReturn(7518L, 10048L, 42L);
         when(jdbc.query(anyString(), any(RowMapper.class))).thenReturn(List.of());
         when(jdbc.query(anyString(), any(RowMapper.class), any(Object[].class))).thenReturn(List.of());
-        SeoController controller = new SeoController(jdbc);
+        SeoController controller = controllerFor(jdbc);
         MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/v1/seo/render");
         req.addHeader("X-Forwarded-Proto", "https");
         req.addHeader("Host", "gemineko.top");
@@ -130,7 +134,7 @@ class SeoControllerTest {
 
     @Test
     void indexNowKeyIsDeterministicAndUnknownRankingReturns404() {
-        SeoController controller = new SeoController(mock(JdbcTemplate.class));
+        SeoController controller = controllerFor(mock(JdbcTemplate.class));
         String key = controller.indexNowKeyFile().getBody();
         assertThat(key).matches("^[a-f0-9]{32}$");
         assertThat(SeoController.deriveIndexNowKey("prod", "custom-key-123456")).isEqualTo("custom-key-123456");

@@ -94,13 +94,20 @@ class ArchitectureRulesTest {
     }
 
     @Test
-    void controllersMustNotDependOnJdbcTemplateExceptFrozenBaseline() {
+    void controllersMustNotDependOnJdbcTemplate() {
         noClasses()
                 .that().haveSimpleNameEndingWith("Controller")
-                .and().doNotHaveSimpleName("SeoController")
-                .and().doNotHaveSimpleName("MangaProgressController")
                 .should().dependOnClassesThat().areAssignableTo(JdbcTemplate.class)
-                .because("Controller 不得直连 JdbcTemplate；仅允许 Wave 1-B 待拆分的 2 个存量类豁免（ADR-001）")
+                .because("全仓 Controller 不得直连 JdbcTemplate，数据访问必须下沉至 Repository/Service（ADR-001）")
+                .check(imported);
+    }
+
+    @Test
+    void bangumiServiceMustNotDependOnJdbcTemplate() {
+        noClasses()
+                .that().haveSimpleName("BangumiService")
+                .should().dependOnClassesThat().areAssignableTo(JdbcTemplate.class)
+                .because("bangumi_subjects 数据访问已收口至 BangumiRepository，禁止在 BangumiService 回流裸 SQL")
                 .check(imported);
     }
 
