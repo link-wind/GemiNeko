@@ -31,6 +31,19 @@ public class PythonTaskRunner {
     public record ProgressLine(String type, String stage, String message) {
     }
 
+    public static final class ProcessExitException extends IOException {
+        private final int exitCode;
+
+        public ProcessExitException(int exitCode, Path stderrLog) {
+            super("Python 任务退出码 " + exitCode + "，日志见 " + stderrLog);
+            this.exitCode = exitCode;
+        }
+
+        public int exitCode() {
+            return exitCode;
+        }
+    }
+
     private final MangaShelfProperties props;
     private final ObjectMapper objectMapper;
 
@@ -67,7 +80,8 @@ public class PythonTaskRunner {
         }
         env.put("PYTHONPATH", packageRoot.toString());
         env.put("PYTHONUNBUFFERED", "1");
-        pb.redirectError(workDir.resolve("python.stderr.log").toFile());
+        Path stderrLog = workDir.resolve("python.stderr.log");
+        pb.redirectError(stderrLog.toFile());
 
         log.info("starting python task {} for job {}", spec.task(), spec.jobId());
         Process process = pb.start();
@@ -89,8 +103,7 @@ public class PythonTaskRunner {
                 throw new java.util.concurrent.TimeoutException();
             }
             if (process.exitValue() != 0) {
-                throw new IOException("Python 任务退出码 " + process.exitValue()
-                        + "，日志见 " + workDir.resolve("python.stderr.log"));
+                throw new ProcessExitException(process.exitValue(), stderrLog);
             }
         } catch (java.util.concurrent.TimeoutException e) {
             throw new IOException("Python 任务超过 " + timeoutSeconds + " 秒", e);

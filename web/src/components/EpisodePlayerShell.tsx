@@ -344,7 +344,9 @@ export default function EpisodePlayerShell({
                 ) : (
                   <div className="player-overlay">
                     <div className="player-loading-card">
-                      <div className="big">当前线路暂时无法播放</div>
+                      <div className="big">{status?.errorCode === 'NO_VIDEO_FOUND'
+                        ? '当前线路未找到可播放的视频'
+                        : '当前线路暂时无法播放'}</div>
                       <div className="sub">请尝试在右侧切换其他播放线路或点击重试</div>
                       <button type="button" className="pill" style={{ marginTop: 12 }} onClick={onResolve}>重试解析</button>
                     </div>

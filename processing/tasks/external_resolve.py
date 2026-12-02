@@ -209,7 +209,7 @@ def run(spec: dict[str, Any], run_dir: Any, progress: Callable[..., None]) -> di
             page = browser.new_context(**context_kwargs).new_page()
             page.on("request", on_request)
 
-            progress("sniff", f"打开剧集页 {episode_url}")
+            progress("sniff", "打开剧集页")
             page.goto(episode_url, wait_until="domcontentloaded", timeout=timeout_seconds * 1000)
 
             started = time.monotonic()

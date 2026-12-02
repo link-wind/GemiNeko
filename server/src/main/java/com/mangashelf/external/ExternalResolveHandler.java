@@ -9,12 +9,14 @@ import com.mangashelf.ingestion.TaskSpec;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
-import java.util.Map;
 
 /**
  * external.resolve：无头浏览器嗅探外部剧集页视频直链（M7 design.md D5）。
@@ -61,27 +63,65 @@ public class ExternalResolveHandler implements JobHandler {
         }
         TaskSpec spec = new TaskSpec(TaskSpec.SCHEMA_VERSION, job.id(), ctx.attempt(),
                 "external.resolve", List.of(), "output", null, params);
-        Files.createDirectories(ctx.workDir());
-        python.run(ctx.workDir(), spec, line -> ctx.progress().emit(line.stage(), line.message()));
-
-        JsonNode result = objectMapper.readTree(Files.readString(ctx.workDir().resolve("result.json")));
-        if (!"SUCCEEDED".equals(result.path("status").asText())) {
-            String code = result.path("error_code").asText("RESOLVE_FAILED");
-            String message = result.path("message").asText("视频直链解析失败");
-            log.info("job {} external resolve failed: {} - {}", job.id(), code, message);
-            return JobResult.failure(code, message);
+        Path resultPath = ctx.workDir().resolve("result.json");
+        boolean reportedFailure = false;
+        try {
+            Files.createDirectories(ctx.workDir());
+            Files.deleteIfExists(resultPath);
+            python.run(ctx.workDir(), spec, line -> ctx.progress().emit(line.stage(), line.message()));
+        } catch (PythonTaskRunner.ProcessExitException e) {
+            if (e.exitCode() != 1) {
+                return processFailed(job, "退出码 " + e.exitCode());
+            }
+            reportedFailure = true;
+        } catch (IOException e) {
+            return processFailed(job, e.getClass().getSimpleName());
         }
-        String playUrl = result.path("play_url").asText();
+
+        JsonNode result;
+        try {
+            result = objectMapper.readTree(Files.readString(resultPath));
+        } catch (IOException | JacksonException e) {
+            return processFailed(job, "无法读取结果清单");
+        }
+        if (result == null || !spec.jobId().toString().equals(result.path("job_id").asText())
+                || !spec.task().equals(result.path("task").asText())
+                || !result.path("schema_version").isIntegralNumber()
+                || !result.path("schema_version").canConvertToInt()
+                || result.path("schema_version").intValue() != spec.schemaVersion()
+                || !result.path("attempt").isIntegralNumber()
+                || !result.path("attempt").canConvertToInt()
+                || result.path("attempt").intValue() != spec.attempt()
+                || !(reportedFailure ? "FAILED" : "SUCCEEDED").equals(result.path("status").asText())) {
+            return processFailed(job, "清单与当前执行不符");
+        }
+        if (reportedFailure) {
+            return reportedFailure(job, result.path("error_code").asText());
+        }
+        String playUrl = result.path("play_url").asText("");
+        if (playUrl.isBlank()) {
+            return processFailed(job, "成功清单缺少有效播放地址");
+        }
         String playKind = result.path("play_kind").asText("hls");
         externals.markResolved(episode.id(), playUrl, playKind);
         ctx.progress().emit("resolve", "已获得播放直链");
-        log.info("job {} resolved episode {}: {} ({})", job.id(), episode.id(), playKind, mask(playUrl));
+        log.info("job {} resolved episode {}", job.id(), episode.id());
         return JobResult.success("resolved");
     }
 
-    /** 日志不携带带 token 的完整上游 URL（DESIGN 19）。 */
-    private static String mask(String url) {
-        int q = url.indexOf('?');
-        return q > 0 ? url.substring(0, q) + "?…" : url;
+    private static JobResult reportedFailure(Job job, String code) {
+        JobResult failure = switch (code) {
+            case "NO_VIDEO_FOUND" -> JobResult.failure(code, "在该线路未找到可播放的视频流");
+            case "NO_EPISODE_URL" -> JobResult.failure(code, "当前剧集缺少播放来源");
+            case "PLAYWRIGHT_MISSING" -> JobResult.failure(code, "当前播放解析服务不可用");
+            default -> JobResult.failure("RESOLVE_FAILED", "视频解析失败，请切换线路或重试");
+        };
+        log.info("job {} external resolve failed: {}", job.id(), failure.errorCode());
+        return failure;
+    }
+
+    private static JobResult processFailed(Job job, String reason) {
+        log.warn("job {} external resolve process failed: {}", job.id(), reason);
+        return JobResult.failure("RESOLVE_PROCESS_FAILED", "播放解析进程异常，请切换线路或重试");
     }
 }
