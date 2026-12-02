@@ -144,10 +144,11 @@ services:
       MANGASHELF_REDIS_ADDRESS: redis:6379
       # 多实例下迁移由 migrate 一次性服务执行（multi-instance-deployment）
       MANGASHELF_DB_MIGRATE: "false"
-      MANGASHELF_EMBEDDING_MODEL_PATH: /opt/models/e5-small-v2.onnx
-      MANGASHELF_EMBEDDING_TOKENIZER_PATH: /opt/models/tokenizer.json
+      MANGASHELF_EMBEDDING_MODEL_NAME: ${MANGASHELF_EMBEDDING_MODEL_NAME:-multilingual-e5-small}
+      MANGASHELF_EMBEDDING_MODEL_PATH: /opt/models/multilingual-e5-small.onnx
+      MANGASHELF_EMBEDDING_TOKENIZER_PATH: /opt/models/multilingual-e5-small-tokenizer.json
     volumes:
-      # e5 模型只读挂载（133MB，不入镜像；前置：server/models/ 已按 README 下载）
+      # 多语言 e5 模型只读挂载（约 113MB ONNX + 16MB 词表，不入镜像）
       - ./server/models:/opt/models:ro
       - bilibili-http-cache:/opt/data/bilibili-http-cache
       - covers-cache:/opt/data/covers
@@ -191,8 +192,9 @@ services:
       MANGASHELF_MAIL_FROM: ${MANGASHELF_MAIL_FROM:-}
       MANGASHELF_COPYMANGA_PROXY: ${MANGASHELF_COPYMANGA_PROXY:-}
       MANGASHELF_BILIBILI_PROXY: ${MANGASHELF_BILIBILI_PROXY:-}
-      MANGASHELF_EMBEDDING_MODEL_PATH: /opt/models/e5-small-v2.onnx
-      MANGASHELF_EMBEDDING_TOKENIZER_PATH: /opt/models/tokenizer.json
+      MANGASHELF_EMBEDDING_MODEL_NAME: ${MANGASHELF_EMBEDDING_MODEL_NAME:-multilingual-e5-small}
+      MANGASHELF_EMBEDDING_MODEL_PATH: /opt/models/multilingual-e5-small.onnx
+      MANGASHELF_EMBEDDING_TOKENIZER_PATH: /opt/models/multilingual-e5-small-tokenizer.json
     volumes:
       - ./server/models:/opt/models:ro
       - worker-jobs:/opt/data/jobs

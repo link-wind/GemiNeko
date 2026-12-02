@@ -41,10 +41,30 @@ public class HybridDocumentSearchService {
         }
     }
 
+    /**
+     * 跨语言自适应向量相关性门限（upgrade-multilingual-embedding-and-rerank D2）：
+     * 以候选池下四分位（p75）近似当前查询的背景余弦基线，消除中英文各向异性基线偏移；
+     * 仅当 Top-1 显著高出背景基线（>= minPeakMargin）且不低于 minAbsoluteScore 时放行。
+     */
+    public record VectorGate(
+            double minAbsoluteScore,
+            int minPoolSize,
+            double minPeakMargin,
+            double minCandidateMargin) {
+        public static final VectorGate DEFAULT = new VectorGate(0.72, 10, 0.022, 0.008);
+        public static final VectorGate DISABLED = new VectorGate(-1.0, Integer.MAX_VALUE, 0.0, -1.0);
+    }
+
     public record SearchOptions(int rrfK, int candidateMultiplier, int rerankPoolSize,
-                                LightweightReranker.Weights rerankWeights) {
+                                LightweightReranker.Weights rerankWeights,
+                                VectorGate vectorGate) {
+        public SearchOptions(int rrfK, int candidateMultiplier, int rerankPoolSize,
+                             LightweightReranker.Weights rerankWeights) {
+            this(rrfK, candidateMultiplier, rerankPoolSize, rerankWeights, VectorGate.DEFAULT);
+        }
+
         public static final SearchOptions DEFAULT = new SearchOptions(
-                DEFAULT_RRF_K, 4, 30, LightweightReranker.Weights.DEFAULT);
+                DEFAULT_RRF_K, 4, 30, LightweightReranker.Weights.DEFAULT, VectorGate.DEFAULT);
     }
 
     public record DocumentHit(
@@ -68,15 +88,24 @@ public class HybridDocumentSearchService {
     private final LightweightReranker reranker;
     private final ObjectProvider<EmbeddingModel> embeddingModelProvider;
     private final SearchMetrics metrics;
+    private final String embeddingModelName;
 
     public HybridDocumentSearchService(SearchDocumentRepository docs,
                                        LightweightReranker reranker,
                                        ObjectProvider<EmbeddingModel> embeddingModelProvider,
-                                       SearchMetrics metrics) {
+                                       SearchMetrics metrics,
+                                       com.mangashelf.config.MangaShelfProperties props) {
         this.docs = docs;
         this.reranker = reranker;
         this.embeddingModelProvider = embeddingModelProvider;
         this.metrics = metrics;
+        this.embeddingModelName = (props != null && props.embedding() != null)
+                ? props.embedding().resolvedModelName()
+                : SearchDocumentSyncService.DEFAULT_EMBEDDING_MODEL;
+    }
+
+    public String activeEmbeddingModelName() {
+        return embeddingModelName;
     }
 
     public DocumentSearchResponse search(UUID viewerId, String query, Strategy strategy,
@@ -120,8 +149,9 @@ public class HybridDocumentSearchService {
             float[] vec = model.embed("query: " + query.trim());
             metrics.recordEmbed("query", Duration.ofNanos(System.nanoTime() - embedStart));
             String vecLiteral = SearchDocumentSyncService.formatVector(vec);
-            vectorHits = docs.searchVector(viewerId, vecLiteral,
-                    SearchDocumentSyncService.DEFAULT_EMBEDDING_MODEL, docTypeFilter, candidateLimit, excludeTerms);
+            List<SearchDocumentRepository.Candidate> rawVectorHits = docs.searchVector(viewerId, vecLiteral,
+                    embeddingModelName, docTypeFilter, candidateLimit, excludeTerms);
+            vectorHits = applyVectorGate(rawVectorHits, options.vectorGate());
         }
 
         List<DocumentHit> finalHits = switch (strategy) {
@@ -189,6 +219,36 @@ public class HybridDocumentSearchService {
 
         return reranker.rerank(query, pool, options.rerankWeights(), limit).stream()
                 .map(r -> toHit(r.doc(), r.finalScore()))
+                .toList();
+    }
+
+    /**
+     * 对按余弦相似度降序排列的向量候选执行跨语言相关性门限过滤：
+     * - 低于绝对底线直接剔除；
+     * - 候选池达到 minPoolSize 时，用下四分位（p75）作为背景基线，检测是否存在显著语义峰值；
+     * - 小候选池（如受限 docType / 私人草稿查询）不触发分布门限，仅执行绝对底线。
+     */
+    static List<SearchDocumentRepository.Candidate> applyVectorGate(
+            List<SearchDocumentRepository.Candidate> raw, VectorGate gate) {
+        if (raw == null || raw.isEmpty()) return List.of();
+        if (gate == null) return raw;
+        double top1 = raw.getFirst().score();
+        if (top1 < gate.minAbsoluteScore()) {
+            return List.of();
+        }
+        if (raw.size() < gate.minPoolSize()) {
+            return raw.stream()
+                    .filter(c -> c.score() >= gate.minAbsoluteScore())
+                    .toList();
+        }
+        int baseIdx = Math.min(raw.size() - 1, (int) Math.floor(raw.size() * 0.75));
+        double baseline = raw.get(baseIdx).score();
+        if (top1 - baseline < gate.minPeakMargin()) {
+            return List.of();
+        }
+        double floor = Math.max(gate.minAbsoluteScore(), baseline + gate.minCandidateMargin());
+        return raw.stream()
+                .filter(c -> c.score() >= floor)
                 .toList();
     }
 

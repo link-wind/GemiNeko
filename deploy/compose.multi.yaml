@@ -32,8 +32,9 @@ services:
       MANGASHELF_REDIS_ENABLED: ${MANGASHELF_REDIS_ENABLED:-true}
       MANGASHELF_REDIS_ADDRESS: redis:6379
       MANGASHELF_DB_MIGRATE: "false"
-      MANGASHELF_EMBEDDING_MODEL_PATH: /opt/models/e5-small-v2.onnx
-      MANGASHELF_EMBEDDING_TOKENIZER_PATH: /opt/models/tokenizer.json
+      MANGASHELF_EMBEDDING_MODEL_NAME: ${MANGASHELF_EMBEDDING_MODEL_NAME:-multilingual-e5-small}
+      MANGASHELF_EMBEDDING_MODEL_PATH: /opt/models/multilingual-e5-small.onnx
+      MANGASHELF_EMBEDDING_TOKENIZER_PATH: /opt/models/multilingual-e5-small-tokenizer.json
     volumes:
       - ./server/models:/opt/models:ro
       - bilibili-http-cache:/opt/data/bilibili-http-cache

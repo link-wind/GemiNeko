@@ -1,7 +1,7 @@
 # content-retrieval Specification
 
 ## Purpose
-TBD - created by archiving change implement-intelligent-retrieval. Update Purpose after archive.
+定义站内漫画页级 OCR 索引、零 OCR 结构化混合检索（字面、语义向量、RRF 与轻量重排）、跨用户实时权限过滤、显式排除词、模型一致性隔离及带服务端证据引用的 RAG 问答行为契约。
 
 ## Requirements
 
@@ -35,13 +35,19 @@ BUILDING → READY 构建，完整落库后原子 ACTIVE。索引 MUST 记录来
 ### Requirement: 语义召回与批次模型一致
 
 语义分支 MUST 仅在配置了经验证的 Embedding 模型时可用；查询与索引 MUST 使用
-同一模型与维度；不同批次的向量 MUST NOT 混合召回。未配置时入口 MUST 明确标记
+同一模型标识与维度，模型标识 MUST 由服务端配置显式提供（不硬编码写死单一模型）；
+不同模型或不同批次的向量 MUST NOT 混合召回。未配置时入口 MUST 明确标记
 不可用（503），字面检索不受影响。
 
 #### Scenario: 模型未配置
 
 - **WHEN** 未配置 Embedding 模型时请求语义检索
 - **THEN** 返回 503 并明确说明；字面检索仍可用
+
+#### Scenario: 切换同维度新模型后旧向量自动隔离
+
+- **WHEN** 服务端配置切换至新的 384 维多语言模型标识，而库中仍存在旧模型写入的向量记录
+- **THEN** 语义召回仅检索与当前配置模型标识一致的向量记录，不混用旧模型向量
 
 ### Requirement: 问答只引用服务端证据
 
@@ -83,7 +89,7 @@ ID MUST 经服务端映射回真实页面，无效 ID MUST 被丢弃。证据不
 
 ### Requirement: 站内结构化数据统一混合检索（零 OCR）
 
-系统 MUST 支持在无需图片 OCR 的情况下，将站内作品、站内动画、番剧目录（聚合 Bangumi 标题、原名、标签和简介）与漫画目录同步至 `search_documents`，并支持字面（`pg_trgm`）、语义向量（`pgvector`）、RRF 混合召回与轻量重排。各召回分支 MUST 在排序及限制候选数量前，在 SQL 中过滤访问权限。站内作品和动画 MUST 以权威记录的所有者、公开状态和发布状态判断权限，非所有者仅可召回公开且在发布中的内容。外部目录使用既有的索引权限过滤。
+系统 MUST 支持在无需图片 OCR 的情况下，将站内作品、站内动画、番剧目录（聚合 Bangumi 标题、原名、标签和简介）与漫画目录同步至 `search_documents`，并支持字面（`pg_trgm`）、语义向量（`pgvector`）、RRF 混合召回与稀缺词加权轻量重排。各召回分支 MUST 在排序及限制候选数量前，在 SQL 中过滤访问权限。站内作品和动画 MUST 以权威记录的所有者、公开状态和发布状态判断权限，非所有者仅可召回公开且在发布中的内容。外部目录使用既有的索引权限过滤。向量召回 MUST 应用相关性门限，当候选不存在显著高于背景分布的语义命中时 MUST 过滤噪声候选而不强行填充无关结果。
 
 #### Scenario: 四组检索策略均严格隔离私人内容
 
@@ -104,6 +110,11 @@ ID MUST 经服务端映射回真实页面，无效 ID MUST 被丢弃。证据不
 
 - **WHEN** 语义或混合检索使用模型 M 查询 `search_documents`
 - **THEN** 向量分支仅召回 `embedding_model = M` 且 `embedding IS NOT NULL` 的文档，不混用不同模型产出的向量
+
+#### Scenario: 无答案查询不被向量噪声强行填充
+
+- **WHEN** 用户以与站内语料无关的无答案查询调用向量或混合检索，且字面召回无命中
+- **THEN** 向量相关性门限拦截背景噪声候选，返回空结果列表而非强行凑满无关条目
 
 ### Requirement: 可复现混合检索基准评测与观测指标
 

@@ -12,8 +12,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 /**
- * 本地 ONNX Embedding（implement-intelligent-retrieval D7）：
- * e5-small-v2（384 维），模型文件不入库；未启用或文件缺失时语义入口明确 503。
+ * 本地 ONNX Embedding（implement-intelligent-retrieval D7 / upgrade-multilingual-embedding-and-rerank）：
+ * 默认 multilingual-e5-small（384 维，MIT 协议）；未启用或文件缺失时语义入口明确 503。
  * 排除官方自动配置，改由本配置按需装配（模型缺失不阻塞应用启动）。
  */
 @Configuration

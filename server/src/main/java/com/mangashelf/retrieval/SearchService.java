@@ -31,23 +31,28 @@ public class SearchService {
     private final AnimationRepository animations;
     private final ObjectProvider<EmbeddingModel> embeddingModelProvider;
     private final SearchMetrics metrics;
+    private final String embeddingModelName;
 
     SearchService(RetrievalRepository retrievals, CatalogRepository catalog,
                   AnimationRepository animations,
                   ObjectProvider<EmbeddingModel> embeddingModelProvider) {
-        this(retrievals, catalog, animations, embeddingModelProvider, null);
+        this(retrievals, catalog, animations, embeddingModelProvider, null, null);
     }
 
     @Autowired
     public SearchService(RetrievalRepository retrievals, CatalogRepository catalog,
                          AnimationRepository animations,
                          ObjectProvider<EmbeddingModel> embeddingModelProvider,
-                         SearchMetrics metrics) {
+                         SearchMetrics metrics,
+                         com.mangashelf.config.MangaShelfProperties props) {
         this.retrievals = retrievals;
         this.catalog = catalog;
         this.animations = animations;
         this.embeddingModelProvider = embeddingModelProvider;
         this.metrics = metrics;
+        this.embeddingModelName = (props != null && props.embedding() != null)
+                ? props.embedding().resolvedModelName()
+                : SearchDocumentSyncService.DEFAULT_EMBEDDING_MODEL;
     }
 
     public record SearchHit(String kind, UUID workId, String workTitle, UUID chapterId,
@@ -96,7 +101,8 @@ public class SearchService {
             if (metrics != null) {
                 metrics.recordEmbed("query", Duration.ofNanos(System.nanoTime() - embedStart));
             }
-            semanticHits = retrievals.searchChunksSemantic(viewer.id(), vectorString(vec), effectiveLimit);
+            semanticHits = retrievals.searchChunksSemantic(viewer.id(), vectorString(vec),
+                    embeddingModelName, effectiveLimit);
         }
         List<Work> workHits = catalog.searchWorksByTitle(viewer.id(), q, effectiveLimit);
 

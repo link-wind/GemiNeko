@@ -23,7 +23,7 @@ sudo usermod -aG docker "$USER"
 
 ## 2. 拉取代码与 LFS 模型
 
-仓库使用 Git LFS 保存 133 MB 的语义模型 `server/models/e5-small-v2.onnx`，首次克隆必须先启用 LFS：
+仓库使用 Git LFS 保存本地多语言语义模型 `server/models/multilingual-e5-small.onnx`（约 113 MB）及词表 `server/models/multilingual-e5-small-tokenizer.json`（约 16 MB），首次克隆必须先启用 LFS：
 
 ```bash
 sudo mkdir -p /opt/mangashelf
@@ -33,10 +33,10 @@ git lfs install
 git clone https://github.com/link-wind/mangashelf.git /opt/mangashelf
 cd /opt/mangashelf
 git lfs pull
-ls -lh server/models/e5-small-v2.onnx
+ls -lh server/models/multilingual-e5-small*
 ```
 
-> 确认 `server/models/e5-small-v2.onnx` 大小约 `127M`（不是几百字节的 LFS 指针文本）。
+> 确认 `server/models/multilingual-e5-small.onnx` 大小约 `113M`、`multilingual-e5-small-tokenizer.json` 大小约 `16M`（不是几百字节的 LFS 指针文本）。从旧 `e5-small-v2` 升级后，请以管理员身份执行一次 `POST /api/v1/admin/search-documents/sync?embed=true` 重建结构化向量。
 
 ## 3. 配置生产环境变量
 
@@ -200,7 +200,7 @@ docker image prune -f
 ## 7. 上线检查清单
 
 - [ ] `.env` 权限为 `600`，数据库 / S3 / 管理员密码均已替换为随机强密码
-- [ ] `server/models/e5-small-v2.onnx` 为完整模型文件（约 127M）
+- [ ] `server/models/multilingual-e5-small.onnx`（约 113M）与 `multilingual-e5-small-tokenizer.json`（约 16M）为完整模型文件
 - [ ] `docker compose ps` 中 `db / redis / rabbitmq / storage / api / worker / web` 全部为 `Up`
 - [ ] `https://你的域名` 可正常打开，favicon 与 GemiNeko 图标正常显示
 - [ ] 注册页能正常收到 6 位邮箱验证码并完成注册与登录

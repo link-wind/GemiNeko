@@ -17,20 +17,29 @@ import java.util.UUID;
 @Service
 public class SearchDocumentSyncService {
 
-    public static final String DEFAULT_EMBEDDING_MODEL = "e5-small-v2";
+    public static final String DEFAULT_EMBEDDING_MODEL = "multilingual-e5-small";
 
     private final JdbcTemplate jdbc;
     private final SearchDocumentRepository docs;
     private final ObjectProvider<EmbeddingModel> embeddingModelProvider;
     private final SearchMetrics metrics;
+    private final String embeddingModelName;
 
     public SearchDocumentSyncService(JdbcTemplate jdbc, SearchDocumentRepository docs,
                                      ObjectProvider<EmbeddingModel> embeddingModelProvider,
-                                     SearchMetrics metrics) {
+                                     SearchMetrics metrics,
+                                     com.mangashelf.config.MangaShelfProperties props) {
         this.jdbc = jdbc;
         this.docs = docs;
         this.embeddingModelProvider = embeddingModelProvider;
         this.metrics = metrics;
+        this.embeddingModelName = (props != null && props.embedding() != null)
+                ? props.embedding().resolvedModelName()
+                : DEFAULT_EMBEDDING_MODEL;
+    }
+
+    public String activeEmbeddingModelName() {
+        return embeddingModelName;
     }
 
     public record SyncSummary(int works, int animations, int animeCatalog, int mangaCatalog, boolean embedded) {
@@ -130,7 +139,7 @@ public class SearchDocumentSyncService {
             float[] vec = model.embed(passage);
             metrics.recordEmbed("index", Duration.ofNanos(System.nanoTime() - start));
             vectorLiteral = formatVector(vec);
-            modelName = DEFAULT_EMBEDDING_MODEL;
+            modelName = embeddingModelName;
         }
         return new SearchDocumentRepository.DocumentUpsert(
                 docType, targetId, ownerId, isPublic, title, altTitles, body,

@@ -25,7 +25,10 @@ public record MangaShelfProperties(
     public record Redis(boolean enabled, String address, int commandTimeoutMs, int connectTimeoutMs) {
     }
 
-    public record Embedding(boolean enabled, String modelPath, String tokenizerPath) {
+    public record Embedding(boolean enabled, String modelName, String modelPath, String tokenizerPath) {
+        public String resolvedModelName() {
+            return (modelName == null || modelName.isBlank()) ? "multilingual-e5-small" : modelName.trim();
+        }
     }
 
     public record Storage(

@@ -974,3 +974,9 @@ S3 临时授权机制参考 [R8]。具体兼容存储须实测，不以“S3 兼
 - **站点品牌与搜索收录**：对外站点名称确定为 GemiNeko（杰米猫），提供动态 `sitemap.xml`、`robots.txt`、`llms.txt`、专题榜单与面向搜索引擎／AI 爬虫的轻量 HTML 预渲染（仅渲染公开已发布元数据，不暴露私有内容）。
 - **浏览器端实时超清与按需分包**：播放器支持浏览器端 WebGPU/WebGL 实时超清（Anime4K + CAS），仅在客户端本地执行，不改变服务端不转码的边界（第 13.3 节）。超清引擎与 HLS 播放引擎（`hls.js`）均按需懒加载，直链 MP4 播放跳过下载 HLS 引擎，首屏基础依赖与业务入口分离打包。
 - **持续集成门禁**：仓库新增 `.github/workflows/ci.yml`，在 `push`/`pull_request` 自动执行后端单测、真实容器可靠性集成测试（PostgreSQL + RabbitMQ）、Python 任务协议与解析单测、前端构建及 OpenSpec 全库严格校验。
+
+### 25.7 多语言 Embedding 升级、无答案门限与 IDF 重排（2026-12-02 追加）
+
+- **384 维多语言本地模型**：默认本地 ONNX Embedding 由英文词表 `e5-small-v2` 升级为 `Xenova/multilingual-e5-small` INT8 量化版（MIT 协议，384 维，保持 `V6`/`V28` 的 `vector(384)` 存储结构不变）。通过 `mangashelf.embedding.model-name` 显式配置当前模型标识，结构化检索与 OCR 语义检索均按 `embedding_model` 严格隔离，避免不同模型向量混用；线上切换模型后通过管理员同步接口重建向量即可。
+- **跨语言自适应无答案门限**：结构化向量召回引入 `VectorGate`（绝对余弦底线 + 候选池下四分位峰值突出度），在小样本池自动退化为保守底线，在常规候选池过滤平坦无答案背景噪声。
+- **候选池 IDF 轻量重排**：`LightweightReranker` 将词元覆盖率升级为候选池逆文档频率（IDF）加权覆盖率，并在正向量分内部归一化。对照实测与已知限制见 [验收记录](validation/upgrade-multilingual-embedding-and-rerank.md)。

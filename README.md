@@ -77,6 +77,7 @@
 | Backend V2 消费与检索 | 实时权限过滤、快解 6s 总预算、结构化失败原因、物化保旧链续播（V39）、26 条中文检索评测 | ✅ 已完成（2026-12-02，见 docs/validation/backend-v2.md、preserve-playback-resolve-errors.md） |
 | 漫画与番剧目录关联 | 外部漫画与番剧双向关联（V40）、管理员维护表单、结构化搜索字面排除词 | ✅ 已完成（2026-12-02，见 docs/validation/link-manga-anime-catalog.md） |
 | CI 门禁与前端按需拆包 | `hls.js` 动态懒加载、首屏分包优化、GitHub Actions CI、OpenSpec 严格校验清零 | ✅ 已完成（2026-12-02，见 docs/validation/harden-ci-chunking-and-spec-hygiene.md） |
+| 多语言语义检索升级 | `multilingual-e5-small`（384 维）、模型名配置隔离、`VectorGate` 无答案门限与候选池 IDF 重排 | ✅ 已完成（2026-12-02，见 docs/validation/upgrade-multilingual-embedding-and-rerank.md） |
 
 首个完整产品里程碑是 M3。每个里程碑开始时在 `openspec/changes/` 建立对应变更提案。
 
@@ -157,16 +158,15 @@ export JAVA_HOME="/opt/homebrew/opt/openjdk@25/libexec/openjdk.jdk/Contents/Home
   - **漫画 30 次翻页会话（20 页顺序 + 跨秒后 10 页回看）**：消除 `/pages` 资产键 N+1（`41 → 2` SQL）、启用授权后短期签名窗口复用（`PresignService`）与分层 `Cache-Control: private, max-age=86400, immutable`、叠加 `Reader.tsx` 窗口复用与 2 页有限预加载后：API 请求由 `30 → 2` 次（`-93.3%`）、跨秒签名 URL 稳定率 `0% → 100%`、浏览器/预加载命中率 `0% → 96.7%`、对象存储下载流量由 `25.41 → 16.94 MiB`（回看流量 `-100%`）、翻页 p95 由 `18.05 → 4.72 ms`（`-73.9%`），对象存储与封面代理均验证 `ETag` / `If-None-Match` → `304 Not Modified`（`0 B`）；
   - **动画 MP4 播放与实时权限**：首段 `Range: bytes=0-65535` 与中/后段随机拖动均返回 `206 Partial Content`（TTFB `0.76–1.05 ms`、`Accept-Ranges: bytes`、`Cache-Control: private, max-age=86400`），下架后 `/playback` 立即返回 `404`（签名复用绝不绕过实时权限校验）。
 - **异步任务可靠性（PostgreSQL + RabbitMQ）**：数据库 `jobs` 为状态唯一事实，RabbitMQ 仅作通知通道，不引入 Kafka/Redis Stream。通过 Transactional Outbox（互斥领取租约 + Publisher Confirm + 指数退避 jitter）、Worker `lease_token` Fencing（含 `ChapterParseHandler` / `AnimationVerifyHandler` 短事务校验）、单条独立事务恢复扫描、白名单 `TransientJobException` 有限重试与 `content.dlq` 毒消息隔离应对崩溃与重投。
-- **零 OCR 站内混合检索（`pg_trgm` + `pgvector`）**：基于站内作品、动画、番剧目录（含 Bangumi 元数据）与漫画目录构建 `search_documents`（V28），所有策略 SQL 前置权限过滤（`is_public = true OR owner_id = :viewerId`）。
-  - 在 200 条向量化站内文档、120 条分级标注查询（40 dev / 80 test 盲测，本地 ONNX `e5-small-v2` 384 维）上实测：
-    - 整串 `pg_trgm` 首轮基线 `Recall@10 = 0.2563` → 优化为 `word_similarity` + 多词拆分后 `A: LEXICAL` 升至 `Recall@10 = 0.9975 / nDCG@10 = 0.9901`（暖缓存 p50/p95 `8.63 / 16.75 ms`）；
-    - `B: VECTOR`（`e5-small-v2`）在英文剧情语义改写上达到 `1.000 / 1.000`，但纯中文受英文分词 `[UNK]` 坍缩影响（总体 `Recall@10 = 0.6875`）；
-    - `C: HYBRID_RRF (k=20)` 总体 `Recall@10 = 0.9908 / MRR@10 = 0.9708 / nDCG@10 = 0.9677`；叠加毫秒级确定性轻量重排 `D: HYBRID_RERANK` 后提升至 `MRR@10 = 0.9906 / nDCG@10 = 0.9882`（`cross_type_topic` 的 `nDCG@10` 由 `0.873` 提至 `0.953`，暖缓存 p50/p95 `19.05 / 29.16 ms`）。
+- **零 OCR 站内混合检索（`pg_trgm` + `pgvector`）**：基于站内作品、动画、番剧目录（含 Bangumi 元数据）与漫画目录构建 `search_documents`（V28），所有策略 SQL 前置权威权限过滤与同模型标识隔离。
+  - 经 2026-12-02 升级为本地 ONNX 多语言 384 维量化模型 `multilingual-e5-small`（MIT）+ 跨语言自适应 `VectorGate` 无答案门限 + 候选池 IDF 轻量重排后，在 200 条向量化站内文档、80 条盲测 `test` 集与 26 条中文留出集上实测：
+    - **80 条 `test` 盲测集**：`B: VECTOR` 的 `Recall@10` 由 `0.6875` 跃升至 **`0.9500`**（`nDCG@10` `0.6519 → 0.9469`，暖缓存 p50/p95 `5.80 / 7.89 ms`）；`D: HYBRID_RERANK` 达到 **`Recall@10 = 0.9975 / MRR@10 = 1.0000 / nDCG@10 = 0.9962`**（`cross_type_topic` `nDCG@10` 提至 `0.985`，暖缓存 p50/p95 `11.39 / 22.45 ms`）；200 条文档索引构建耗时由 `2,235 ms` 降至 **`1,611 ms`**；
+    - **26 条中文留出查询**：中文剧情改写（6 条）`Recall@10 / nDCG@10` 由 `0.3333 / 0.1645` 跃升至 **`1.0000 / 1.0000`**（6/6 首条命中）；22 条有答案查询整体 `Recall@10` 达 **`1.0000`**；4 条无答案查询误返回由 `4/4` 降至 **`0/4`**。
 - **一键复现命令**：
 
 ```bash
 cd server && ./mvnw -B test -Dtest='*Test'                     # 后端非容器单测（CI 快速门禁）
-cd server && ./mvnw -B test                                    # 全量 120 项（含 PostgreSQL/RabbitMQ 故障注入与混合检索 IT）
+cd server && ./mvnw -B test                                    # 全量 124 项（含 PostgreSQL/RabbitMQ 故障注入与混合检索 IT）
 python3 -m unittest discover -s processing/tests -v            # Python 固定任务协议与快解单测
 npm --prefix web run build                                     # 前端类型检查与按需分包构建
 openspec validate --all --strict --no-interactive              # OpenSpec 全库严格校验
@@ -182,6 +182,7 @@ python3 scripts/bench/run_load_bench.py --base http://127.0.0.1:8080 --vus 24 --
 - [媒体交付链路审计与端到端实测](docs/validation/audit-and-measure-media-delivery.md)
 - [异步任务可靠性与故障注入验证](docs/validation/harden-reliable-jobs-and-fault-injection.md)
 - [站内混合检索基线与 Rerank 实测](docs/validation/benchmark-and-optimize-hybrid-search.md)
+- [多语言 Embedding 升级、无答案门限与 IDF 重排实测](docs/validation/upgrade-multilingual-embedding-and-rerank.md)
 
 ## 工程目录
 

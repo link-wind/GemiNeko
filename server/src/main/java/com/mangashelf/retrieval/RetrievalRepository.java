@@ -129,8 +129,8 @@ public class RetrievalRepository {
                 q, viewerId, q, limit);
     }
 
-    /** 语义召回（V6 后启用）：cosine 距离升序。 */
-    public List<PageHit> searchChunksSemantic(UUID viewerId, String queryVector, int limit) {
+    /** 语义召回（V6 后启用）：cosine 距离升序，严格按同模型过滤（DESIGN 15.5）。 */
+    public List<PageHit> searchChunksSemantic(UUID viewerId, String queryVector, String embeddingModel, int limit) {
         return jdbc.query("""
                 SELECT sc.id AS chunk_id, p.id AS page_id, r.id AS revision_id, c.id AS chapter_id,
                        w.id AS work_id, w.title AS work_title, c.title AS chapter_title,
@@ -143,6 +143,7 @@ public class RetrievalRepository {
                 JOIN works w ON w.id = c.work_id
                 WHERE (w.owner_id = ? OR (w.visibility = 'PUBLIC' AND w.status = 'PUBLISHED'))
                   AND sc.embedding IS NOT NULL
+                  AND g.embedding_model = ?
                 ORDER BY sc.embedding <=> ?::vector
                 LIMIT ?
                 """, (rs, i) -> new PageHit(rs.getLong("chunk_id"),
@@ -150,6 +151,6 @@ public class RetrievalRepository {
                 rs.getObject("chapter_id", UUID.class), rs.getObject("work_id", UUID.class),
                 rs.getString("work_title"), rs.getString("chapter_title"), rs.getInt("ordinal"),
                 rs.getString("text"), rs.getDouble("sim")),
-                queryVector, viewerId, queryVector, limit);
+                queryVector, viewerId, embeddingModel, queryVector, limit);
     }
 }

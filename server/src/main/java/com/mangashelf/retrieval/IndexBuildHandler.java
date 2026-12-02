@@ -41,7 +41,7 @@ import java.util.List;
 public class IndexBuildHandler implements JobHandler {
 
     private static final Logger log = LoggerFactory.getLogger(IndexBuildHandler.class);
-    public static final String EMBEDDING_MODEL_NAME = "e5-small-v2";
+    public static final String EMBEDDING_MODEL_NAME = SearchDocumentSyncService.DEFAULT_EMBEDDING_MODEL;
 
     private final RetrievalRepository retrievals;
     private final CatalogRepository catalog;
@@ -152,7 +152,8 @@ public class IndexBuildHandler implements JobHandler {
         tx.executeWithoutResult(status -> {
             retrievals.replaceChunks(generation.id(), revision.id(), finalChunks);
             if (embedding != null && finalDimensions > 0) {
-                retrievals.setGenerationEmbedding(generation.id(), EMBEDDING_MODEL_NAME, finalDimensions);
+                String modelName = props.embedding() != null ? props.embedding().resolvedModelName() : EMBEDDING_MODEL_NAME;
+                retrievals.setGenerationEmbedding(generation.id(), modelName, finalDimensions);
             }
             retrievals.activateGeneration(revision.id(), generation.id());
         });

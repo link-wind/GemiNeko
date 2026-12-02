@@ -103,10 +103,11 @@ mangashelf:
     index-ttl-seconds: ${MANGASHELF_BILIBILI_INDEX_TTL_SECONDS:600}
     image-ttl-seconds: ${MANGASHELF_BILIBILI_IMAGE_TTL_SECONDS:604800}
   embedding:
-    # 本地 ONNX 嵌入（e5-small-v2，384 维）；模型文件不入库
+    # 本地 ONNX 多语言嵌入（multilingual-e5-small，384 维，MIT 协议）
     enabled: ${MANGASHELF_EMBEDDING_ENABLED:true}
-    model-path: ${MANGASHELF_EMBEDDING_MODEL_PATH:./models/e5-small-v2.onnx}
-    tokenizer-path: ${MANGASHELF_EMBEDDING_TOKENIZER_PATH:./models/tokenizer.json}
+    model-name: ${MANGASHELF_EMBEDDING_MODEL_NAME:multilingual-e5-small}
+    model-path: ${MANGASHELF_EMBEDDING_MODEL_PATH:./models/multilingual-e5-small.onnx}
+    tokenizer-path: ${MANGASHELF_EMBEDDING_TOKENIZER_PATH:./models/multilingual-e5-small-tokenizer.json}
 
   # 拷贝漫画浏览器源（M29）：登录后由 processing.manga_login 生成 storage_state，
   # 或直接在环境变量里给 Cookie 串（二者其一）。

@@ -33,17 +33,18 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * 可复现 Hybrid Search 基准评测与权限隔离集成测试（benchmark-and-optimize-hybrid-search）：
- * - 真实 PostgreSQL（pgvector/pgvector:pg18，完整 28 个 Flyway 迁移）
- * - 真实本地 ONNX Embedding（e5-small-v2，384 维，无假向量）
- * - 45 条核心语料 + 155 条背景噪声文档 = 200 条真实向量化文档，120 条分级标注查询（40 dev + 80 test）
+ * 可复现 Hybrid Search 基准评测与权限隔离集成测试（benchmark-and-optimize-hybrid-search / upgrade-multilingual-embedding-and-rerank）：
+ * - 真实 PostgreSQL（pgvector/pgvector:pg18，完整 Flyway 迁移）
+ * - 真实本地 ONNX 多语言 Embedding（multilingual-e5-small，384 维，无假向量）
+ * - 45 条核心语料 + 155 条背景噪声文档 = 200 条真实向量化文档，120 条分级标注查询（40 dev + 80 test）+ 26 条中文留出查询
  * - 对比 A(LEXICAL) / B(VECTOR) / C(HYBRID_RRF) / D(HYBRID_RERANK) 的质量、冷/暖时延、索引体积与错例
  */
 @SpringBootTest(properties = {
         "spring.flyway.enabled=true",
         "mangashelf.embedding.enabled=true",
-        "mangashelf.embedding.model-path=./models/e5-small-v2.onnx",
-        "mangashelf.embedding.tokenizer-path=./models/tokenizer.json",
+        "mangashelf.embedding.model-name=multilingual-e5-small",
+        "mangashelf.embedding.model-path=./models/multilingual-e5-small.onnx",
+        "mangashelf.embedding.tokenizer-path=./models/multilingual-e5-small-tokenizer.json",
         "mangashelf.bangumi.enabled=false",
         "mangashelf.redis.enabled=false",
         "mangashelf.jobs.dispatch-interval-ms=600000",
@@ -470,7 +471,8 @@ class HybridSearchBenchmarkIT {
             List<ErrorCase> allErrors) {
         StringBuilder sb = new StringBuilder();
         sb.append("- 数据规模：200 条向量化文档（45 条核心站内语料 + 155 条背景噪声文档），120 条标注查询（40 dev / 80 test）\n");
-        sb.append("- 模型：本地 ONNX `e5-small-v2`（384 维），索引构建耗时：").append(indexBuildElapsedMs).append(" ms\n\n");
+        sb.append("- 模型：本地 ONNX `").append(searchService.activeEmbeddingModelName())
+                .append("`（384 维），索引构建耗时：").append(indexBuildElapsedMs).append(" ms\n\n");
 
         sb.append("## Dev 集（40 条）RRF k 参数对照（选定 k=").append(bestK).append("）\n\n");
         sb.append("| RRF k | Recall@5 | Recall@10 | MRR@10 | nDCG@10 |\n| --- | --- | --- | --- | --- |\n");

@@ -3,15 +3,17 @@ package com.mangashelf.retrieval;
 import org.springframework.stereotype.Component;
 
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
- * 确定性毫秒级轻量 Reranker（方案 D：benchmark-and-optimize-hybrid-search）：
+ * 确定性毫秒级轻量 Reranker（方案 D：benchmark-and-optimize-hybrid-search / upgrade-multilingual-embedding-and-rerank）：
  * 零外网依赖、零 GPU 依赖，在 Hybrid Top-K 候选上融合 5 项可解释信号：
- * RRF 共识分、标题/别名精确与前缀命中、中英文词元/2-gram 覆盖率、字面分与语义余弦分。
+ * RRF 共识分、标题/别名精确与前缀命中、候选池 IDF 加权中英文词元/2-gram 覆盖率、字面分与语义余弦分。
  */
 @Component
 public class LightweightReranker {
@@ -38,8 +40,8 @@ public class LightweightReranker {
             double lexicalWeight,
             double vectorWeight) {
 
-        /** 经 dev 集验证的默认均衡权重。 */
-        public static final Weights DEFAULT = new Weights(0.35, 0.25, 0.20, 0.10, 0.10);
+        /** 经多语言向量升级与 dev 集校准后的均衡权重。 */
+        public static final Weights DEFAULT = new Weights(0.30, 0.25, 0.18, 0.07, 0.20);
     }
 
     public List<RankedCandidate> rerank(String query, List<CandidateFeatures> candidates, Weights weights, int limit) {
@@ -47,30 +49,48 @@ public class LightweightReranker {
         String normQ = normalize(query);
         Set<String> queryTokens = extractTokens(normQ);
 
+        List<String> normalizedDocs = candidates.stream()
+                .map(c -> normalize(c.doc().title() + " " + c.doc().altTitles() + " " + c.doc().body()))
+                .toList();
+        Map<String, Double> poolIdf = computePoolIdf(queryTokens, normalizedDocs);
+
         double maxRrf = candidates.stream().mapToDouble(CandidateFeatures::rrfScore).max().orElse(1.0);
         double maxLex = candidates.stream().mapToDouble(CandidateFeatures::lexicalScore).max().orElse(1.0);
-        double minVec = candidates.stream().mapToDouble(CandidateFeatures::vectorScore).min().orElse(0.0);
-        double maxVec = candidates.stream().mapToDouble(CandidateFeatures::vectorScore).max().orElse(1.0);
+        double minPosVec = candidates.stream()
+                .mapToDouble(CandidateFeatures::vectorScore)
+                .filter(s -> s > 0)
+                .min().orElse(0.0);
+        double maxVec = candidates.stream()
+                .mapToDouble(CandidateFeatures::vectorScore)
+                .filter(s -> s > 0)
+                .max().orElse(0.0);
 
-        return candidates.stream()
-                .map(c -> {
-                    double rrfNorm = maxRrf > 0 ? c.rrfScore() / maxRrf : 0.0;
-                    double lexNorm = maxLex > 0 ? c.lexicalScore() / maxLex : 0.0;
-                    double vecNorm = (maxVec > minVec && c.vectorScore() > 0)
-                            ? (c.vectorScore() - minVec) / (maxVec - minVec)
-                            : Math.max(0.0, c.vectorScore());
+        List<RankedCandidate> scored = new java.util.ArrayList<>(candidates.size());
+        for (int i = 0; i < candidates.size(); i++) {
+            CandidateFeatures c = candidates.get(i);
+            double rrfNorm = maxRrf > 0 ? c.rrfScore() / maxRrf : 0.0;
+            double lexNorm = maxLex > 0 ? c.lexicalScore() / maxLex : 0.0;
+            double vecNorm;
+            if (c.vectorScore() <= 0) {
+                vecNorm = 0.0;
+            } else if (maxVec > minPosVec) {
+                vecNorm = 0.15 + 0.85 * ((c.vectorScore() - minPosVec) / (maxVec - minPosVec));
+            } else {
+                vecNorm = 1.0;
+            }
 
-                    double titleBoost = computeTitleMatch(normQ, c.doc().title(), c.doc().altTitles());
-                    double coverage = computeCoverage(queryTokens,
-                            c.doc().title() + " " + c.doc().altTitles() + " " + c.doc().body());
+            double titleBoost = computeTitleMatch(normQ, c.doc().title(), c.doc().altTitles());
+            double coverage = computeIdfCoverage(queryTokens, normalizedDocs.get(i), poolIdf);
 
-                    double score = weights.rrfWeight() * rrfNorm
-                            + weights.exactTitleWeight() * titleBoost
-                            + weights.tokenCoverageWeight() * coverage
-                            + weights.lexicalWeight() * lexNorm
-                            + weights.vectorWeight() * vecNorm;
-                    return new RankedCandidate(c.doc(), score, c.rrfScore(), c.lexicalScore(), c.vectorScore());
-                })
+            double score = weights.rrfWeight() * rrfNorm
+                    + weights.exactTitleWeight() * titleBoost
+                    + weights.tokenCoverageWeight() * coverage
+                    + weights.lexicalWeight() * lexNorm
+                    + weights.vectorWeight() * vecNorm;
+            scored.add(new RankedCandidate(c.doc(), score, c.rrfScore(), c.lexicalScore(), c.vectorScore()));
+        }
+
+        return scored.stream()
                 .sorted(Comparator.comparingDouble(RankedCandidate::finalScore).reversed()
                         .thenComparingLong(r -> r.doc().id()))
                 .limit(limit)
@@ -95,6 +115,36 @@ public class LightweightReranker {
             return 0.55;
         }
         return 0.0;
+    }
+
+    /** 计算候选池内各 query token 的平滑逆文档频率（稀缺区分词权重高于高频通用词）。 */
+    static Map<String, Double> computePoolIdf(Set<String> queryTokens, List<String> normalizedDocs) {
+        Map<String, Double> idf = new HashMap<>(queryTokens.size());
+        int n = normalizedDocs.size();
+        for (String tok : queryTokens) {
+            int df = 0;
+            for (String doc : normalizedDocs) {
+                if (doc.contains(tok)) {
+                    df++;
+                }
+            }
+            idf.put(tok, Math.log(1.0 + (n + 1.0) / (df + 1.0)));
+        }
+        return idf;
+    }
+
+    static double computeIdfCoverage(Set<String> queryTokens, String normDoc, Map<String, Double> poolIdf) {
+        if (queryTokens.isEmpty() || normDoc.isEmpty()) return 0.0;
+        double totalWeight = 0.0;
+        double hitWeight = 0.0;
+        for (String tok : queryTokens) {
+            double w = poolIdf.getOrDefault(tok, 1.0);
+            totalWeight += w;
+            if (normDoc.contains(tok)) {
+                hitWeight += w;
+            }
+        }
+        return totalWeight > 0 ? hitWeight / totalWeight : 0.0;
     }
 
     static double computeCoverage(Set<String> queryTokens, String docText) {
