@@ -221,6 +221,54 @@ class HybridSearchBenchmarkIT {
     }
 
     @Test
+    @Transactional
+    void enrichesCatalogNavigationMetadataWithoutBreakingMissingRows() {
+        UUID animeId = keyToTargetId.get("anime-01");
+        UUID mangaId = keyToTargetId.get("manga-05");
+        UUID workId = keyToTargetId.get("work-01");
+        UUID sourceId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO external_sources (id, name, base_url, rules, enabled)
+                VALUES (?, '测试源', 'http://127.0.0.1:9', '{}'::jsonb, true)
+                """, sourceId);
+        jdbc.update("""
+                INSERT INTO bangumi_subjects (subject_id, name, name_cn, rating)
+                VALUES (990001, 'Cyberpunk: Edgerunners', '赛博朋克：边缘行者', 8.7)
+                """);
+        jdbc.update("""
+                INSERT INTO external_catalog_items (id, source_id, vod_id, name, cover_url, remarks, category_id, play_groups, work_id, bangumi_subject_id)
+                VALUES (?, ?, 1001, '赛博朋克：边缘行者 2', 'https://example.invalid/raw.jpg', '全10集', 30, '[]'::jsonb, ?, 990001)
+                """, animeId, sourceId, workId);
+        jdbc.update("""
+                INSERT INTO manga_catalog_items (id, source, source_item_id, name, cover_url, remarks)
+                VALUES (?, 'bilibili', 'mc-29001', '药屋少女的后宫秘录', 'https://example.invalid/manga.jpg', '更新至80话')
+                """, mangaId);
+
+        var animeHit = searchService.search(viewerB, "边缘行者",
+                HybridDocumentSearchService.Strategy.HYBRID_RERANK, SearchDocumentRepository.TYPE_ANIME_CATALOG, 5)
+                .hits().stream().filter(h -> animeId.equals(h.targetId())).findFirst().orElseThrow();
+        assertEquals("/api/v1/bangumi-covers/990001?size=large", animeHit.coverUrl());
+        assertEquals("全10集", animeHit.remarks());
+        assertEquals(8.7, animeHit.rating());
+        assertEquals(workId, animeHit.workId());
+
+        var mangaHit = searchService.search(viewerB, "药师少女",
+                HybridDocumentSearchService.Strategy.HYBRID_RERANK, SearchDocumentRepository.TYPE_MANGA_CATALOG, 5)
+                .hits().stream().filter(h -> mangaId.equals(h.targetId())).findFirst().orElseThrow();
+        assertEquals("bilibili", mangaHit.source());
+        assertEquals("mc-29001", mangaHit.sourceItemId());
+        assertEquals("https://example.invalid/manga.jpg", mangaHit.coverUrl());
+        assertEquals("更新至80话", mangaHit.remarks());
+
+        // 底层目录表未插入的合成文档（如 anime-03）仍正常返回，富化字段安全为 null
+        var missingRowHit = searchService.search(viewerB, "摇曳露营",
+                HybridDocumentSearchService.Strategy.HYBRID_RERANK, SearchDocumentRepository.TYPE_ANIME_CATALOG, 5)
+                .hits().stream().filter(h -> keyToTargetId.get("anime-03").equals(h.targetId())).findFirst().orElseThrow();
+        assertNull(missingRowHit.coverUrl());
+        assertNull(missingRowHit.source());
+    }
+
+    @Test
     void allFourStrategiesEnforcePermissionIsolationBeforeRecall() {
         List<String> privateQueries = List.of(
                 "绯红星门计划",

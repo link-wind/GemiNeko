@@ -980,3 +980,8 @@ S3 临时授权机制参考 [R8]。具体兼容存储须实测，不以“S3 兼
 - **384 维多语言本地模型**：默认本地 ONNX Embedding 由英文词表 `e5-small-v2` 升级为 `Xenova/multilingual-e5-small` INT8 量化版（MIT 协议，384 维，保持 `V6`/`V28` 的 `vector(384)` 存储结构不变）。通过 `mangashelf.embedding.model-name` 显式配置当前模型标识，结构化检索与 OCR 语义检索均按 `embedding_model` 严格隔离，避免不同模型向量混用；线上切换模型后通过管理员同步接口重建向量即可。
 - **跨语言自适应无答案门限**：结构化向量召回引入 `VectorGate`（绝对余弦底线 + 候选池下四分位峰值突出度），在小样本池自动退化为保守底线，在常规候选池过滤平坦无答案背景噪声。
 - **候选池 IDF 轻量重排**：`LightweightReranker` 将词元覆盖率升级为候选池逆文档频率（IDF）加权覆盖率，并在正向量分内部归一化。对照实测与已知限制见 [验收记录](validation/upgrade-multilingual-embedding-and-rerank.md)。
+
+### 25.8 全站搜索页接入结构化高级检索（2026-12-02 追加）
+
+- **零迁移结果导航富化**：`POST /api/v1/search/documents` 在最终命中结果集（`<= 50` 条）上按主键批量富化番剧目录封面/评分/备注/物化 `workId` 及漫画目录 `source`/`sourceItemId`，缺失关联行安全返回 `null`，不改变表结构与实时权限过滤边界。
+- **前端双模式与排除词**：全站搜索页默认保持零模型目录快搜，支持按需切换至「智能剧情」混合重排模式并显式添加最多 8 项字面排除词（状态同步至 URL `?mode=` 与 `?exclude=`）；若后端未配置语义模型返回 `503`，前端显式展示降级提示与切换入口。验收见 [验收记录](validation/expose-structured-search-in-web.md)。

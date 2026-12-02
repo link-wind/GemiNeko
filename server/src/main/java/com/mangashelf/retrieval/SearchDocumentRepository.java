@@ -68,6 +68,17 @@ public class SearchDocumentRepository {
             double score) {
     }
 
+    /** 结构化检索结果的展示与跳转元数据（按最终命中主键批量富化，零表结构变更）。 */
+    public record HitMetadata(
+            String coverUrl,
+            String remarks,
+            Double rating,
+            UUID workId,
+            String source,
+            String sourceItemId) {
+        public static final HitMetadata EMPTY = new HitMetadata(null, null, null, null, null, null);
+    }
+
     public void upsert(DocumentUpsert doc) {
         String safeTitle = doc.title() == null ? "" : doc.title().trim();
         String safeAlt = doc.altTitles() == null ? "" : doc.altTitles().trim();
@@ -249,6 +260,69 @@ public class SearchDocumentRepository {
                 rs.getString("source_label"),
                 rs.getDouble("score")
         ), args.toArray());
+    }
+
+    /**
+     * 按最终命中结果的 (docType, targetId) 批量富化前端展示与跳转元数据（最多 2 条主键 IN 查询）。
+     * 底层目录表缺失对应行时静默忽略，不丢弃命中、不抛错。
+     */
+    public Map<String, HitMetadata> loadHitMetadata(List<Candidate> hits) {
+        if (hits == null || hits.isEmpty()) return Map.of();
+        List<UUID> animeIds = new java.util.ArrayList<>();
+        List<UUID> mangaIds = new java.util.ArrayList<>();
+        for (var h : hits) {
+            if (TYPE_ANIME_CATALOG.equals(h.docType())) animeIds.add(h.targetId());
+            else if (TYPE_MANGA_CATALOG.equals(h.docType())) mangaIds.add(h.targetId());
+        }
+        Map<String, HitMetadata> out = new LinkedHashMap<>();
+        if (!animeIds.isEmpty()) {
+            String placeholders = String.join(",", java.util.Collections.nCopies(animeIds.size(), "?"));
+            String sql = """
+                    SELECT e.id, e.cover_url, e.remarks, e.work_id, e.bangumi_subject_id, b.rating
+                      FROM external_catalog_items e
+                      LEFT JOIN bangumi_subjects b ON b.subject_id = e.bangumi_subject_id
+                     WHERE e.id IN (""" + placeholders + ")";
+            jdbc.query(sql, rs -> {
+                UUID id = rs.getObject("id", UUID.class);
+                Long subjectId = rs.getObject("bangumi_subject_id") == null
+                        ? null : rs.getLong("bangumi_subject_id");
+                String rawCover = rs.getString("cover_url");
+                String cover = subjectId != null
+                        ? "/api/v1/bangumi-covers/" + subjectId + "?size=large"
+                        : (rawCover != null && !rawCover.isBlank() ? rawCover : null);
+                String remarks = rs.getString("remarks");
+                java.math.BigDecimal bd = rs.getBigDecimal("rating");
+                Double rating = bd == null ? null : bd.doubleValue();
+                UUID workId = rs.getObject("work_id", UUID.class);
+                out.put(hitMetaKey(TYPE_ANIME_CATALOG, id), new HitMetadata(
+                        cover,
+                        remarks != null && !remarks.isBlank() ? remarks : null,
+                        rating, workId, null, null));
+            }, animeIds.toArray());
+        }
+        if (!mangaIds.isEmpty()) {
+            String placeholders = String.join(",", java.util.Collections.nCopies(mangaIds.size(), "?"));
+            String sql = """
+                    SELECT id, source, source_item_id, cover_url, remarks
+                      FROM manga_catalog_items
+                     WHERE id IN (""" + placeholders + ")";
+            jdbc.query(sql, rs -> {
+                UUID id = rs.getObject("id", UUID.class);
+                String source = rs.getString("source");
+                String sourceItemId = rs.getString("source_item_id");
+                String rawCover = rs.getString("cover_url");
+                String remarks = rs.getString("remarks");
+                out.put(hitMetaKey(TYPE_MANGA_CATALOG, id), new HitMetadata(
+                        rawCover != null && !rawCover.isBlank() ? rawCover : null,
+                        remarks != null && !remarks.isBlank() ? remarks : null,
+                        null, null, source, sourceItemId));
+            }, mangaIds.toArray());
+        }
+        return out;
+    }
+
+    public static String hitMetaKey(String docType, UUID targetId) {
+        return docType + ":" + targetId;
     }
 
     /** 测量主表与各索引实际磁盘体积（用于 Benchmark 成本报告）。 */

@@ -78,6 +78,7 @@
 | 漫画与番剧目录关联 | 外部漫画与番剧双向关联（V40）、管理员维护表单、结构化搜索字面排除词 | ✅ 已完成（2026-12-02，见 docs/validation/link-manga-anime-catalog.md） |
 | CI 门禁与前端按需拆包 | `hls.js` 动态懒加载、首屏分包优化、GitHub Actions CI、OpenSpec 严格校验清零 | ✅ 已完成（2026-12-02，见 docs/validation/harden-ci-chunking-and-spec-hygiene.md） |
 | 多语言语义检索升级 | `multilingual-e5-small`（384 维）、模型名配置隔离、`VectorGate` 无答案门限与候选池 IDF 重排 | ✅ 已完成（2026-12-02，见 docs/validation/upgrade-multilingual-embedding-and-rerank.md） |
+| 前端高级剧情搜索 | 全站搜索页接入结构化混合检索、最多 8 项字面排除词、结果导航富化与 503 显式降级 | ✅ 已完成（2026-12-02，见 docs/validation/expose-structured-search-in-web.md） |
 
 首个完整产品里程碑是 M3。每个里程碑开始时在 `openspec/changes/` 建立对应变更提案。
 
@@ -166,7 +167,7 @@ export JAVA_HOME="/opt/homebrew/opt/openjdk@25/libexec/openjdk.jdk/Contents/Home
 
 ```bash
 cd server && ./mvnw -B test -Dtest='*Test'                     # 后端非容器单测（CI 快速门禁）
-cd server && ./mvnw -B test                                    # 全量 124 项（含 PostgreSQL/RabbitMQ 故障注入与混合检索 IT）
+cd server && ./mvnw -B test                                    # 全量 125 项（含 PostgreSQL/RabbitMQ 故障注入与混合检索 IT）
 python3 -m unittest discover -s processing/tests -v            # Python 固定任务协议与快解单测
 npm --prefix web run build                                     # 前端类型检查与按需分包构建
 openspec validate --all --strict --no-interactive              # OpenSpec 全库严格校验

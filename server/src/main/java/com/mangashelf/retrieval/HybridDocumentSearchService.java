@@ -74,7 +74,18 @@ public class HybridDocumentSearchService {
             String altTitles,
             String snippet,
             String sourceLabel,
-            double score) {
+            double score,
+            String coverUrl,
+            String remarks,
+            Double rating,
+            UUID workId,
+            String source,
+            String sourceItemId) {
+        public DocumentHit(String docType, UUID targetId, String title, String altTitles,
+                           String snippet, String sourceLabel, double score) {
+            this(docType, targetId, title, altTitles, snippet, sourceLabel, score,
+                    null, null, null, null, null, null);
+        }
     }
 
     public record DocumentSearchResponse(
@@ -154,12 +165,22 @@ public class HybridDocumentSearchService {
             vectorHits = applyVectorGate(rawVectorHits, options.vectorGate());
         }
 
-        List<DocumentHit> finalHits = switch (strategy) {
-            case LEXICAL -> lexicalHits.stream().limit(effectiveLimit).map(this::toHit).toList();
-            case VECTOR -> vectorHits.stream().limit(effectiveLimit).map(this::toHit).toList();
+        List<ScoredCandidate> ranked = switch (strategy) {
+            case LEXICAL -> lexicalHits.stream().limit(effectiveLimit)
+                    .map(c -> new ScoredCandidate(c, c.score())).toList();
+            case VECTOR -> vectorHits.stream().limit(effectiveLimit)
+                    .map(c -> new ScoredCandidate(c, c.score())).toList();
             case HYBRID_RRF -> fuseRrf(lexicalHits, vectorHits, options.rrfK(), effectiveLimit);
             case HYBRID_RERANK -> fuseAndRerank(query, lexicalHits, vectorHits, options, effectiveLimit);
         };
+
+        Map<String, SearchDocumentRepository.HitMetadata> meta = docs.loadHitMetadata(
+                ranked.stream().map(ScoredCandidate::candidate).toList());
+        List<DocumentHit> finalHits = ranked.stream()
+                .map(sc -> toHit(sc.candidate(), sc.score(), meta.getOrDefault(
+                        SearchDocumentRepository.hitMetaKey(sc.candidate().docType(), sc.candidate().targetId()),
+                        SearchDocumentRepository.HitMetadata.EMPTY)))
+                .toList();
 
         metrics.recordSearch(modeLabel, strategy.name().toLowerCase(Locale.ROOT),
                 Duration.ofNanos(System.nanoTime() - startNs));
@@ -167,9 +188,12 @@ public class HybridDocumentSearchService {
                 model != null, finalHits);
     }
 
-    private List<DocumentHit> fuseRrf(List<SearchDocumentRepository.Candidate> lexical,
-                                      List<SearchDocumentRepository.Candidate> vector,
-                                      int rrfK, int limit) {
+    private record ScoredCandidate(SearchDocumentRepository.Candidate candidate, double score) {
+    }
+
+    private List<ScoredCandidate> fuseRrf(List<SearchDocumentRepository.Candidate> lexical,
+                                          List<SearchDocumentRepository.Candidate> vector,
+                                          int rrfK, int limit) {
         Map<Long, SearchDocumentRepository.Candidate> byId = new LinkedHashMap<>();
         Map<Long, Double> rrf = new LinkedHashMap<>();
         accumulateRrf(lexical, rrfK, byId, rrf);
@@ -179,14 +203,14 @@ public class HybridDocumentSearchService {
                 .sorted(Map.Entry.<Long, Double>comparingByValue().reversed()
                         .thenComparingLong(Map.Entry::getKey))
                 .limit(limit)
-                .map(e -> toHit(byId.get(e.getKey()), e.getValue()))
+                .map(e -> new ScoredCandidate(byId.get(e.getKey()), e.getValue()))
                 .toList();
     }
 
-    private List<DocumentHit> fuseAndRerank(String query,
-                                            List<SearchDocumentRepository.Candidate> lexical,
-                                            List<SearchDocumentRepository.Candidate> vector,
-                                            SearchOptions options, int limit) {
+    private List<ScoredCandidate> fuseAndRerank(String query,
+                                                List<SearchDocumentRepository.Candidate> lexical,
+                                                List<SearchDocumentRepository.Candidate> vector,
+                                                SearchOptions options, int limit) {
         Map<Long, SearchDocumentRepository.Candidate> byId = new LinkedHashMap<>();
         Map<Long, Double> rrf = new LinkedHashMap<>();
         Map<Long, Double> lexScore = new LinkedHashMap<>();
@@ -218,7 +242,7 @@ public class HybridDocumentSearchService {
                 .toList();
 
         return reranker.rerank(query, pool, options.rerankWeights(), limit).stream()
-                .map(r -> toHit(r.doc(), r.finalScore()))
+                .map(r -> new ScoredCandidate(r.doc(), r.finalScore()))
                 .toList();
     }
 
@@ -262,14 +286,13 @@ public class HybridDocumentSearchService {
         }
     }
 
-    private DocumentHit toHit(SearchDocumentRepository.Candidate c) {
-        return toHit(c, c.score());
-    }
-
-    private DocumentHit toHit(SearchDocumentRepository.Candidate c, double score) {
+    private DocumentHit toHit(SearchDocumentRepository.Candidate c, double score,
+                              SearchDocumentRepository.HitMetadata meta) {
         String snippet = c.body() == null ? "" : c.body().trim();
         if (snippet.length() > 140) snippet = snippet.substring(0, 140) + "…";
         return new DocumentHit(c.docType(), c.targetId(), c.title(), c.altTitles(),
-                snippet, c.sourceLabel(), score);
+                snippet, c.sourceLabel(), score,
+                meta.coverUrl(), meta.remarks(), meta.rating(),
+                meta.workId(), meta.source(), meta.sourceItemId());
     }
 }

@@ -240,7 +240,8 @@
   .set-theme-grid,
   .set-scope-grid,
   .set-import-grid,
-  .search-discover-grid { grid-template-columns: 1fr; }
+  .search-discover-grid, .search-doc-grid { grid-template-columns: 1fr; }
+  .search-doc-card { grid-template-columns: 84px minmax(0, 1fr); gap: 12px; padding: 12px; }
 
   /* 阅读器移动端沉浸排版与安全区 */
   .rf-stage { padding: 0 0 48px; }
