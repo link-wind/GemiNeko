@@ -1,8 +1,6 @@
 package com.mangashelf.integration;
 
-import com.mangashelf.animation.AnimationRepository;
 import com.mangashelf.animation.AnimationService;
-import com.mangashelf.catalog.CatalogRepository;
 import com.mangashelf.catalog.CatalogService;
 import com.mangashelf.catalog.ChapterRevision;
 import com.mangashelf.catalog.Page;
@@ -12,7 +10,6 @@ import com.mangashelf.identity.AuthUser;
 import com.mangashelf.identity.CurrentUser;
 import com.mangashelf.identity.Scopes;
 import com.mangashelf.identity.TokenScopes;
-import com.mangashelf.storage.AssetRepository;
 import com.mangashelf.storage.PresignService;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.Valid;

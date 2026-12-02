@@ -1,9 +1,14 @@
-package com.mangashelf.ingestion;
+package com.mangashelf.catalog;
 
-import com.mangashelf.catalog.CatalogRepository;
-import com.mangashelf.catalog.ChapterRevision;
 import com.mangashelf.config.MangaShelfProperties;
+import com.mangashelf.ingestion.Job;
+import com.mangashelf.ingestion.JobContext;
+import com.mangashelf.ingestion.JobHandler;
+import com.mangashelf.ingestion.JobResult;
+import com.mangashelf.ingestion.PythonTaskRunner;
+import com.mangashelf.ingestion.TaskSpec;
 import com.mangashelf.storage.AssetRepository;
+import com.mangashelf.storage.PresignService;
 import com.mangashelf.storage.StorageKeys;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -34,6 +39,7 @@ import java.util.UUID;
  * chapter.parse：从已核验上传解析章节版本页面清单（DESIGN 10.3）。
  * Python 产出自然页序的阅读图与缩略图；Java 校验清单后按 18.1 Key 上传，
  * 并在事务内落 pages 与资产，版本置 READY（含 manifest 摘要）。
+ * 归属 catalog 模块（ADR-001），经 JobHandler 端口由 Worker 调度执行。
  */
 @Component
 public class ChapterParseHandler implements JobHandler {
@@ -211,7 +217,7 @@ public class ChapterParseHandler implements JobHandler {
                 .bucket(props.storage().bucket())
                 .key(objectKey)
                 .contentType(contentType)
-                .cacheControl(com.mangashelf.storage.PresignService.MediaCacheProfile.IMMUTABLE_IMAGE.headerValue())
+                .cacheControl(PresignService.MediaCacheProfile.IMMUTABLE_IMAGE.headerValue())
                 .build(), RequestBody.fromBytes(content));
         String kind = fileName.startsWith("thumbnail") ? "THUMBNAIL" : "READER_IMAGE";
         return tx.execute(status -> assets.insertVerified(job.ownerId(), objectKey, kind,

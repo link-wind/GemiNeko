@@ -361,6 +361,16 @@ public class CatalogService {
                 revision.editVersion(), next, views);
     }
 
+    /**
+     * 更新作品简介（ADR-001：works 表由 catalog 模块单一拥有，外部目录追更通过此公开命令更新备注）。
+     */
+    public void updateWorkDescription(UUID workId, String description) {
+        if (workId == null || description == null || description.isBlank()) {
+            return;
+        }
+        catalog.updateWorkDescription(workId, description);
+    }
+
     // ── 游标（created_at, id 稳定键；页序游标为 ordinal）──
 
     public record Cursor(Instant createdAt, UUID id) {

@@ -76,7 +76,7 @@ public class JobDispatcher {
             CorrelationData.Confirm confirm = correlation.getFuture()
                     .get(CONFIRM_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             metrics.recordOutboxConfirm(Duration.ofNanos(System.nanoTime() - startNs));
-            if (confirm != null && confirm.isAck()) {
+            if (confirm != null && confirm.ack()) {
                 boolean updated = outbox.markDispatched(event.id(), event.leaseToken());
                 metrics.recordOutboxDispatch(updated ? "ack" : "stale");
             } else {

@@ -4,6 +4,7 @@ import org.springframework.jdbc.core.DataClassRowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.List;
@@ -14,11 +15,13 @@ import java.util.UUID;
 public class ExternalRepository {
 
     private final JdbcTemplate jdbc;
+    private final ObjectMapper objectMapper;
     private final RowMapper<ExternalSource> sourceMapper = new DataClassRowMapper<>(ExternalSource.class);
     private final RowMapper<ExternalEpisode> episodeMapper = new DataClassRowMapper<>(ExternalEpisode.class);
 
-    public ExternalRepository(JdbcTemplate jdbc) {
+    public ExternalRepository(JdbcTemplate jdbc, ObjectMapper objectMapper) {
         this.jdbc = jdbc;
+        this.objectMapper = objectMapper;
     }
 
     // ── 规则源 ──
@@ -154,8 +157,7 @@ public class ExternalRepository {
             var rating = rs.getBigDecimal("rating");
             List<String> lines = new java.util.ArrayList<>();
             try {
-                for (var g : new tools.jackson.databind.ObjectMapper()
-                        .readTree(rs.getString("play_groups"))) {
+                for (var g : objectMapper.readTree(rs.getString("play_groups"))) {
                     lines.add(g.path("from").asText("线路"));
                 }
             } catch (Exception ignored) {

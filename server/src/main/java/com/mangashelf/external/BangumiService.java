@@ -2,6 +2,7 @@ package com.mangashelf.external;
 
 import com.mangashelf.config.HotspotCache;
 import com.mangashelf.config.MangaShelfProperties;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -108,6 +109,12 @@ public class BangumiService {
                    CatalogItemWriter itemWriter, ExternalCatalogRepository catalogItems,
                    HotspotCache hotspotCache) {
         this(props, jdbc, objectMapper, itemWriter, catalogItems, hotspotCache, null);
+    }
+
+    @PreDestroy
+    void shutdown() {
+        warmupExecutor.shutdownNow();
+        httpClient.close();
     }
 
     /** 容器内若配置了宿主机回环代理（127.0.0.1/localhost），自动改写为 host.docker.internal 防止必挂。 */

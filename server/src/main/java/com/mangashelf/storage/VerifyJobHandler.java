@@ -1,10 +1,10 @@
-package com.mangashelf.ingestion;
+package com.mangashelf.storage;
 
 import com.mangashelf.config.MangaShelfProperties;
-import com.mangashelf.storage.Asset;
-import com.mangashelf.storage.AssetRepository;
-import com.mangashelf.storage.UploadSession;
-import com.mangashelf.storage.UploadSessionRepository;
+import com.mangashelf.ingestion.Job;
+import com.mangashelf.ingestion.JobContext;
+import com.mangashelf.ingestion.JobHandler;
+import com.mangashelf.ingestion.JobResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -20,6 +20,7 @@ import java.util.HexFormat;
 /**
  * content.verify：流式计算对象 SHA-256（S3 ETag 不当作通用摘要，DESIGN 10.2）。
  * 通过后资产与会话在同一事务内置 VERIFIED；不派生后续任务。
+ * 归属 storage 模块（ADR-001），经 JobHandler 端口由 Worker 调度执行。
  */
 @Component
 public class VerifyJobHandler implements JobHandler {

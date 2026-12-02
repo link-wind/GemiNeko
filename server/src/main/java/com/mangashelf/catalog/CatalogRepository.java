@@ -39,6 +39,12 @@ public class CatalogRepository {
         return jdbc.query("SELECT * FROM works WHERE id = ?", workMapper, id).stream().findFirst();
     }
 
+    /** 仅更新作品简介（供目录同步等跨模块通过 CatalogService 公开命令调用，维护 works 单一写所有者）。 */
+    public int updateWorkDescription(UUID workId, String description) {
+        return jdbc.update("UPDATE works SET description = ?, updated_at = now() WHERE id = ?",
+                description, workId);
+    }
+
     /** 可见范围：owner 本人，或 PUBLIC 且 PUBLISHED（DESIGN 3.2/3.3，检索与详情共用同一判定）。 */
     public List<Work> listVisible(UUID viewerId, String titleFilter, Instant beforeCreatedAt,
                                   UUID beforeId, int limit) {

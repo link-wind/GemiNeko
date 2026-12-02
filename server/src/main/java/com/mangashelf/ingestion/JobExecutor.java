@@ -1,6 +1,7 @@
 package com.mangashelf.ingestion;
 
 import com.mangashelf.config.MangaShelfProperties;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
@@ -51,6 +52,11 @@ public class JobExecutor {
         this.metrics = metrics;
         this.handlers = handlerList.stream()
                 .collect(Collectors.toUnmodifiableMap(JobHandler::kind, Function.identity()));
+    }
+
+    @PreDestroy
+    void shutdown() {
+        heartbeatPool.shutdownNow();
     }
 
     public void execute(JobMessage msg) {

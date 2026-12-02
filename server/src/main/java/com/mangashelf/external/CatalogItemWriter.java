@@ -1,7 +1,7 @@
 package com.mangashelf.external;
 
+import com.mangashelf.catalog.CatalogService;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -22,15 +22,15 @@ public class CatalogItemWriter {
 
     private final ExternalCatalogRepository catalogItems;
     private final ExternalRepository externals;
-    private final JdbcTemplate jdbc;
+    private final CatalogService catalogService;
     private final ObjectMapper objectMapper;
 
     @Autowired
     public CatalogItemWriter(ExternalCatalogRepository catalogItems, ExternalRepository externals,
-                             JdbcTemplate jdbc, ObjectMapper objectMapper) {
+                             CatalogService catalogService, ObjectMapper objectMapper) {
         this.catalogItems = catalogItems;
         this.externals = externals;
-        this.jdbc = jdbc;
+        this.catalogService = catalogService;
         this.objectMapper = objectMapper;
     }
 
@@ -87,9 +87,8 @@ public class CatalogItemWriter {
                             ep.title(), ep.url(), ep.ordinal(), ep.lineName(), ep.lineRank(),
                             ep.episodeType());
                 }
-                if (jdbc != null && !remarks.isBlank()) {
-                    jdbc.update("UPDATE works SET description = ?, updated_at = now() WHERE id = ?",
-                            remarks, item.workId());
+                if (catalogService != null && !remarks.isBlank()) {
+                    catalogService.updateWorkDescription(item.workId(), remarks);
                 }
             }
             if (externals.hasCatalogEpisodes(item.id())) {

@@ -241,51 +241,52 @@ public class MangaCatalogSyncHandler implements JobHandler {
         int pagesPerTheme = maxPagesOverride != null
                 ? Math.min(Math.max(maxPagesOverride, 1), 20)
                 : COPY_DEFAULT_PAGES_PER_THEME;
-        HttpClient client = createCopyClient(copyMangaProxy);
         int saved = 0;
         int failedThemes = 0;
-        for (int ti = 0; ti < COPY_THEMES.size(); ti++) {
-            CopyTheme theme = COPY_THEMES.get(ti);
-            ctx.progress().emit("sync", "拷贝题材 " + theme.tag() + "（" + (ti + 1) + "/" + COPY_THEMES.size() + "）");
-            try {
-                for (int page = 0; page < pagesPerTheme; page++) {
-                    int offset = page * COPY_PAGE_SIZE;
-                    JsonNode list = fetchCopyComics(client, theme.slug(), offset);
-                    int count = 0;
-                    for (JsonNode item : list) {
-                        String id = item.path("path_word").asText("");
-                        String name = item.path("name").asText("");
-                        if (id.isBlank() || name.isBlank()) continue;
-                        List<String> tags = new ArrayList<>();
-                        tags.add(theme.tag());
-                        item.path("theme").forEach(t -> {
-                            String tag = t.path("name").asText("").trim();
-                            if (!tag.isBlank()) tags.add(tag);
-                        });
-                        String author = joinNames(item.path("author"));
-                        String cover = item.path("cover").asText("").replaceFirst("\\.\\d+x\\d+\\.jpg$", "");
-                        String remarks = item.path("status").path("display").asText("");
-                        CatalogRanking.RegionInfo region = CatalogRanking.fromCopyMangaItem(item, name, tags);
-                        double popScore = CatalogRanking.popularityFromCopyPopular(item.path("popular").asLong(0));
-                        if (popScore <= 0.0) {
-                            popScore = CatalogRanking.popularityFromRank(offset + count, pagesPerTheme * COPY_PAGE_SIZE);
+        try (HttpClient client = createCopyClient(copyMangaProxy)) {
+            for (int ti = 0; ti < COPY_THEMES.size(); ti++) {
+                CopyTheme theme = COPY_THEMES.get(ti);
+                ctx.progress().emit("sync", "拷贝题材 " + theme.tag() + "（" + (ti + 1) + "/" + COPY_THEMES.size() + "）");
+                try {
+                    for (int page = 0; page < pagesPerTheme; page++) {
+                        int offset = page * COPY_PAGE_SIZE;
+                        JsonNode list = fetchCopyComics(client, theme.slug(), offset);
+                        int count = 0;
+                        for (JsonNode item : list) {
+                            String id = item.path("path_word").asText("");
+                            String name = item.path("name").asText("");
+                            if (id.isBlank() || name.isBlank()) continue;
+                            List<String> tags = new ArrayList<>();
+                            tags.add(theme.tag());
+                            item.path("theme").forEach(t -> {
+                                String tag = t.path("name").asText("").trim();
+                                if (!tag.isBlank()) tags.add(tag);
+                            });
+                            String author = joinNames(item.path("author"));
+                            String cover = item.path("cover").asText("").replaceFirst("\\.\\d+x\\d+\\.jpg$", "");
+                            String remarks = item.path("status").path("display").asText("");
+                            CatalogRanking.RegionInfo region = CatalogRanking.fromCopyMangaItem(item, name, tags);
+                            double popScore = CatalogRanking.popularityFromCopyPopular(item.path("popular").asLong(0));
+                            if (popScore <= 0.0) {
+                                popScore = CatalogRanking.popularityFromRank(offset + count, pagesPerTheme * COPY_PAGE_SIZE);
+                            }
+                            catalog.upsert(UUID.randomUUID(), "copymanga", id, name, author, cover, remarks, tags, null,
+                                    region.region(), region.confidence(), popScore);
+                            saved++;
+                            count++;
                         }
-                        catalog.upsert(UUID.randomUUID(), "copymanga", id, name, author, cover, remarks, tags, null,
-                                region.region(), region.confidence(), popScore);
-                        saved++;
-                        count++;
+                        if (count < COPY_PAGE_SIZE) break;
+                        sleeper.sleep(COPY_PAGE_SLEEP_MS);
                     }
-                    if (count < COPY_PAGE_SIZE) break;
-                    sleeper.sleep(COPY_PAGE_SLEEP_MS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                } catch (Exception e) {
+                    failedThemes++;
+                    log.warn("copymanga theme {}({}) sync failed: {}", theme.tag(), theme.slug(), e.getMessage());
                 }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw e;
-            } catch (Exception e) {
-                failedThemes++;
-                log.warn("copymanga theme {}({}) sync failed: {}", theme.tag(), theme.slug(), e.getMessage());
+                sleeper.sleep(COPY_GENRE_SLEEP_MS);
             }
-            sleeper.sleep(COPY_GENRE_SLEEP_MS);
         }
         if (saved == 0 && failedThemes == COPY_THEMES.size()) {
             MangaSource copy = registry.find("copymanga").orElse(null);
@@ -467,55 +468,55 @@ public class MangaCatalogSyncHandler implements JobHandler {
     // ── 腾讯动漫（15 分类前 10 页 + 全站热度总榜前 150 页）──
 
     private int syncTencent(JobContext ctx, MangaSource source, Integer maxPagesOverride) throws Exception {
-        HttpClient client = HttpClient.newBuilder()
+        int saved = 0;
+        try (HttpClient client = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(12))
                 .followRedirects(HttpClient.Redirect.NORMAL)
-                .build();
-        int saved = 0;
+                .build()) {
+            // 阶段 1：15 分类页（确保细分题材不遗漏）
+            int themePages = maxPagesOverride != null
+                    ? Math.min(Math.max(maxPagesOverride, 1), 20)
+                    : TENCENT_THEME_PAGES;
+            for (int ti = 0; ti < TENCENT_THEMES.size(); ti++) {
+                TencentTheme theme = TENCENT_THEMES.get(ti);
+                ctx.progress().emit("sync", "腾讯分类 " + theme.name() + "（" + (ti + 1) + "/" + TENCENT_THEMES.size() + "）");
+                try {
+                    for (int page = 1; page <= themePages; page++) {
+                        String url = String.format(TENCENT_THEME_URL, theme.id(), page);
+                        int n = fetchAndUpsertTencentPage(client, url, theme.name(), -1, 0);
+                        saved += n;
+                        if (n == 0) break;
+                        sleeper.sleep(TENCENT_PAGE_SLEEP_MS);
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                } catch (Exception e) {
+                    log.warn("tencent theme {} sync failed: {}", theme.name(), e.getMessage());
+                }
+            }
 
-        // 阶段 1：15 分类页（确保细分题材不遗漏）
-        int themePages = maxPagesOverride != null
-                ? Math.min(Math.max(maxPagesOverride, 1), 20)
-                : TENCENT_THEME_PAGES;
-        for (int ti = 0; ti < TENCENT_THEMES.size(); ti++) {
-            TencentTheme theme = TENCENT_THEMES.get(ti);
-            ctx.progress().emit("sync", "腾讯分类 " + theme.name() + "（" + (ti + 1) + "/" + TENCENT_THEMES.size() + "）");
-            try {
-                for (int page = 1; page <= themePages; page++) {
-                    String url = String.format(TENCENT_THEME_URL, theme.id(), page);
-                    int n = fetchAndUpsertTencentPage(client, url, theme.name(), -1, 0);
+            // 阶段 2：全站热度总榜翻页（每条自带完整多标签，覆盖全站 3,200+ 部头部）
+            int hotPages = maxPagesOverride != null
+                    ? Math.min(Math.max(maxPagesOverride, 1), 269)
+                    : TENCENT_DEFAULT_HOT_PAGES;
+            for (int page = 1; page <= hotPages; page++) {
+                if (page == 1 || page % 15 == 0) {
+                    ctx.progress().emit("sync", "腾讯全站热度 页 " + page + "/" + hotPages);
+                }
+                try {
+                    String url = String.format(TENCENT_ALL_HOT_URL, page);
+                    int baseRank = (page - 1) * 12;
+                    int n = fetchAndUpsertTencentPage(client, url, null, baseRank, hotPages * 12);
                     saved += n;
                     if (n == 0) break;
                     sleeper.sleep(TENCENT_PAGE_SLEEP_MS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                } catch (Exception e) {
+                    log.warn("tencent all-hot page {} failed: {}", page, e.getMessage());
                 }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw e;
-            } catch (Exception e) {
-                log.warn("tencent theme {} sync failed: {}", theme.name(), e.getMessage());
-            }
-        }
-
-        // 阶段 2：全站热度总榜翻页（每条自带完整多标签，覆盖全站 3,200+ 部头部）
-        int hotPages = maxPagesOverride != null
-                ? Math.min(Math.max(maxPagesOverride, 1), 269)
-                : TENCENT_DEFAULT_HOT_PAGES;
-        for (int page = 1; page <= hotPages; page++) {
-            if (page == 1 || page % 15 == 0) {
-                ctx.progress().emit("sync", "腾讯全站热度 页 " + page + "/" + hotPages);
-            }
-            try {
-                String url = String.format(TENCENT_ALL_HOT_URL, page);
-                int baseRank = (page - 1) * 12;
-                int n = fetchAndUpsertTencentPage(client, url, null, baseRank, hotPages * 12);
-                saved += n;
-                if (n == 0) break;
-                sleeper.sleep(TENCENT_PAGE_SLEEP_MS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw e;
-            } catch (Exception e) {
-                log.warn("tencent all-hot page {} failed: {}", page, e.getMessage());
             }
         }
 

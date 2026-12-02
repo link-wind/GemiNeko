@@ -1,6 +1,5 @@
 package com.mangashelf.retrieval;
 
-import com.mangashelf.catalog.CatalogRepository;
 import com.mangashelf.catalog.CatalogService;
 import com.mangashelf.catalog.ChapterRevision;
 import com.mangashelf.config.ApiException;
@@ -24,6 +23,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import reactor.core.publisher.Flux;
 
 import java.util.List;
@@ -46,6 +46,7 @@ public class SearchController {
     private final RetrievalRepository retrievals;
     private final CatalogService catalog;
     private final com.mangashelf.ingestion.JobCreationService jobCreation;
+    private final ObjectMapper objectMapper;
     private final org.springframework.beans.factory.ObjectProvider<org.springframework.ai.chat.client.ChatClient> chatClientProvider;
 
     public SearchController(SearchService search,
@@ -54,6 +55,7 @@ public class SearchController {
                             RetrievalRepository retrievals,
                             CatalogService catalog,
                             com.mangashelf.ingestion.JobCreationService jobCreation,
+                            ObjectMapper objectMapper,
                             org.springframework.beans.factory.ObjectProvider<org.springframework.ai.chat.client.ChatClient> chatClientProvider) {
         this.search = search;
         this.documentSearch = documentSearch;
@@ -61,6 +63,7 @@ public class SearchController {
         this.retrievals = retrievals;
         this.catalog = catalog;
         this.jobCreation = jobCreation;
+        this.objectMapper = objectMapper;
         this.chatClientProvider = chatClientProvider;
     }
 
@@ -228,7 +231,7 @@ public class SearchController {
 
     private String toJson(List<Map<String, Object>> citations) {
         try {
-            return new tools.jackson.databind.ObjectMapper().writeValueAsString(citations);
+            return objectMapper.writeValueAsString(citations);
         } catch (JacksonException e) {
             return "[]";
         }

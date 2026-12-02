@@ -1,5 +1,6 @@
 package com.mangashelf.ingestion;
 
+import jakarta.annotation.PreDestroy;
 import tools.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -10,6 +11,7 @@ import tools.jackson.core.JacksonException;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
@@ -26,15 +28,21 @@ public class JobEventsStream {
 
     private final JobRepository jobs;
     private final ObjectMapper objectMapper;
+    private final ExecutorService sseExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
     public JobEventsStream(JobRepository jobs, ObjectMapper objectMapper) {
         this.jobs = jobs;
         this.objectMapper = objectMapper;
     }
 
+    @PreDestroy
+    void shutdown() {
+        sseExecutor.shutdownNow();
+    }
+
     public SseEmitter stream(UUID jobId, long afterSequence) {
         SseEmitter emitter = new SseEmitter(0L);
-        Executors.newVirtualThreadPerTaskExecutor().execute(() -> runLoop(emitter, jobId, afterSequence));
+        sseExecutor.execute(() -> runLoop(emitter, jobId, afterSequence));
         return emitter;
     }
 

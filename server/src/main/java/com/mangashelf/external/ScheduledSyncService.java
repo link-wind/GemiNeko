@@ -1,10 +1,8 @@
-package com.mangashelf.ingestion;
+package com.mangashelf.external;
 
-import com.mangashelf.catalog.CatalogRepository;
 import com.mangashelf.config.MangaShelfProperties;
-import com.mangashelf.external.ExternalCatalogRepository;
-import com.mangashelf.external.ExternalRepository;
-import com.mangashelf.external.ExternalSource;
+import com.mangashelf.ingestion.Job;
+import com.mangashelf.ingestion.JobCreationService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
@@ -13,11 +11,9 @@ import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.List;
-import java.util.UUID;
 
 /**
- * 目录与新番的周期同步（M10）：只在 worker 角色运行。
+ * 目录与新番的周期同步（M10 / ADR-001）：归属 external 模块，只在 worker 角色运行。
  * 资源目录：每 30 分钟增量（h=24）；Bangumi 日历：每 6 小时。
  * 事实来源仍是 jobs 表——这里只负责按时创建任务，重复触发由 JobCreationService 幂等键收敛。
  */
@@ -28,7 +24,6 @@ public class ScheduledSyncService {
     private static final Logger log = LoggerFactory.getLogger(ScheduledSyncService.class);
     private static final Duration CATALOG_INTERVAL = Duration.ofMinutes(30);
     private static final Duration BANGUMI_INTERVAL = Duration.ofHours(6);
-    private static final List<Integer> ANIME_CATEGORIES = List.of(29, 30, 31, 32, 33);
 
     private final ExternalCatalogRepository catalogItems;
     private final ExternalRepository externals;

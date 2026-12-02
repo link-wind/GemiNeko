@@ -121,6 +121,11 @@ public class MangaDiscoveryService {
         this(registry, sectionsService, shared, null, null);
     }
 
+    @jakarta.annotation.PreDestroy
+    void shutdown() {
+        executor.shutdownNow();
+    }
+
     // ── 源健康熔断 ──
 
     boolean isCoolingDown(String sourceId, long now) {
