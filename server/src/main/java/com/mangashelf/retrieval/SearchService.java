@@ -1,7 +1,7 @@
 package com.mangashelf.retrieval;
 
-import com.mangashelf.animation.AnimationRepository;
-import com.mangashelf.catalog.CatalogRepository;
+import com.mangashelf.animation.AnimationService;
+import com.mangashelf.catalog.CatalogService;
 import com.mangashelf.catalog.Work;
 import com.mangashelf.identity.CurrentUser;
 import org.springframework.ai.embedding.EmbeddingModel;
@@ -27,21 +27,21 @@ public class SearchService {
     private static final int MAX_LIMIT = 30;
 
     private final RetrievalRepository retrievals;
-    private final CatalogRepository catalog;
-    private final AnimationRepository animations;
+    private final CatalogService catalog;
+    private final AnimationService animations;
     private final ObjectProvider<EmbeddingModel> embeddingModelProvider;
     private final SearchMetrics metrics;
     private final String embeddingModelName;
 
-    SearchService(RetrievalRepository retrievals, CatalogRepository catalog,
-                  AnimationRepository animations,
+    SearchService(RetrievalRepository retrievals, CatalogService catalog,
+                  AnimationService animations,
                   ObjectProvider<EmbeddingModel> embeddingModelProvider) {
         this(retrievals, catalog, animations, embeddingModelProvider, null, null);
     }
 
     @Autowired
-    public SearchService(RetrievalRepository retrievals, CatalogRepository catalog,
-                         AnimationRepository animations,
+    public SearchService(RetrievalRepository retrievals, CatalogService catalog,
+                         AnimationService animations,
                          ObjectProvider<EmbeddingModel> embeddingModelProvider,
                          SearchMetrics metrics,
                          com.mangashelf.config.MangaShelfProperties props) {
@@ -143,7 +143,7 @@ public class SearchService {
             String key = entry.getKey();
             if (key.startsWith("p:")) {
                 var hit = pageByKey.get(key);
-                boolean animated = !animations.findPageAdaptations(hit.revisionId(), hit.ordinal()).isEmpty();
+                boolean animated = animations.hasPageAdaptation(hit.revisionId(), hit.ordinal());
                 if (hasAnimation && !animated) continue;
                 hits.add(new SearchHit("page", hit.workId(), hit.workTitle(), hit.chapterId(),
                         hit.revisionId(), hit.ordinal(), hit.chapterTitle(),
@@ -166,7 +166,7 @@ public class SearchService {
 
     /** 作品行"有动画"：存在 PUBLISHED 动画的来源引用该作品的章节（实时判定，DESIGN 15.3）。 */
     private boolean animationsHasSourceForWork(UUID workId) {
-        return animations.countPublishedForWork(workId) > 0;
+        return animations.hasPublishedAnimationForWork(workId);
     }
 
     /** 片段摘要：命中词附近 ±40 字符。 */

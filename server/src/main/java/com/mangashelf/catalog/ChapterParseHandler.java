@@ -7,7 +7,7 @@ import com.mangashelf.ingestion.JobHandler;
 import com.mangashelf.ingestion.JobResult;
 import com.mangashelf.ingestion.PythonTaskRunner;
 import com.mangashelf.ingestion.TaskSpec;
-import com.mangashelf.storage.AssetRepository;
+import com.mangashelf.storage.AssetAccessService;
 import com.mangashelf.storage.PresignService;
 import com.mangashelf.storage.StorageKeys;
 import org.slf4j.Logger;
@@ -52,18 +52,18 @@ public class ChapterParseHandler implements JobHandler {
             "jpeg", "image/jpeg");
 
     private final CatalogRepository catalog;
-    private final AssetRepository assets;
+    private final AssetAccessService assetAccess;
     private final S3Client s3;
     private final MangaShelfProperties props;
     private final PythonTaskRunner python;
     private final ObjectMapper objectMapper;
     private final TransactionTemplate tx;
 
-    public ChapterParseHandler(CatalogRepository catalog, AssetRepository assets, S3Client s3,
+    public ChapterParseHandler(CatalogRepository catalog, AssetAccessService assetAccess, S3Client s3,
                                MangaShelfProperties props, PythonTaskRunner python,
                                ObjectMapper objectMapper, TransactionTemplate tx) {
         this.catalog = catalog;
-        this.assets = assets;
+        this.assetAccess = assetAccess;
         this.s3 = s3;
         this.props = props;
         this.python = python;
@@ -100,7 +100,7 @@ public class ChapterParseHandler implements JobHandler {
         Files.createDirectories(workDir.resolve("output"));
 
         ctx.progress().emit("prepare", "下载来源对象");
-        String sourceKey = assets.findObjectKey(revision.sourceAssetId()).orElse(null);
+        String sourceKey = assetAccess.findObjectKey(revision.sourceAssetId()).orElse(null);
         if (sourceKey == null) {
             return JobResult.failure("SOURCE_NOT_FOUND", "来源资产不存在");
         }
@@ -220,7 +220,7 @@ public class ChapterParseHandler implements JobHandler {
                 .cacheControl(PresignService.MediaCacheProfile.IMMUTABLE_IMAGE.headerValue())
                 .build(), RequestBody.fromBytes(content));
         String kind = fileName.startsWith("thumbnail") ? "THUMBNAIL" : "READER_IMAGE";
-        return tx.execute(status -> assets.insertVerified(job.ownerId(), objectKey, kind,
+        return tx.execute(status -> assetAccess.registerVerifiedAsset(job.ownerId(), objectKey, kind,
                 contentType, content.length, actualSha, null));
     }
 

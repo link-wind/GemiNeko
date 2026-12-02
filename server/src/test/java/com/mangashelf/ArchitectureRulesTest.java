@@ -28,35 +28,17 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 模块化单体架构门禁（ADR-001 / Wave 1-A）：
- * 1. 硬规则：ingestion 不得反向依赖业务模块；CatalogItemWriter 不得直连 JdbcTemplate 写 works；
- *    除已登记的 config <-> identity 外，顶层模块间禁止任何循环依赖。
- * 2. 冻结基线：对存量 Controller 裸 JdbcTemplate 与跨模块 Repository 依赖实施精确名单冻结，
- *    只允许随后续波次收缩，任何新增违例都会导致构建失败。
+ * 模块化单体架构门禁（ADR-001 / Wave 1-A ~ 1-C 全部零例外生效）：
+ * 1. 全仓 10 个顶层模块构成严格 DAG（零循环依赖）；
+ * 2. config 不得反向依赖任何其他业务或基础设施模块；
+ * 3. ingestion 不得反向依赖任何业务模块；
+ * 4. 全仓零跨模块直连内部 *Repository（跨模块访问一律经由归属模块公开 Service）；
+ * 5. 全仓 Controller 零直连 JdbcTemplate；
+ * 6. CatalogItemWriter 与 BangumiService 禁止直接依赖 JdbcTemplate。
  */
 class ArchitectureRulesTest {
 
     private static final String BASE_PKG = "com.mangashelf.";
-
-    /** Wave 1-A 冻结的存量跨模块 Repository 依赖清单（共 16 处；仅允许收缩，禁止新增）。 */
-    private static final Set<String> FROZEN_CROSS_MODULE_REPOSITORIES = Set.of(
-            "animation.AnimationService -> catalog.CatalogRepository",
-            "animation.AnimationService -> storage.AssetRepository",
-            "animation.AnimationVerifyHandler -> ingestion.JobRepository",
-            "animation.AnimationVerifyHandler -> storage.AssetRepository",
-            "catalog.CatalogService -> storage.AssetRepository",
-            "catalog.CatalogService -> storage.UploadSessionRepository",
-            "catalog.ChapterParseHandler -> storage.AssetRepository",
-            "external.ExternalCatalogService -> catalog.CatalogRepository",
-            "integration.ExportService -> catalog.CatalogRepository",
-            "integration.ExportService -> storage.AssetRepository",
-            "integration.PublicationService -> animation.AnimationRepository",
-            "retrieval.IndexBuildHandler -> catalog.CatalogRepository",
-            "retrieval.IndexBuildHandler -> storage.AssetRepository",
-            "retrieval.SearchService -> animation.AnimationRepository",
-            "retrieval.SearchService -> catalog.CatalogRepository",
-            "storage.UploadService -> ingestion.JobRepository"
-    );
 
     private static JavaClasses imported;
 
@@ -65,6 +47,25 @@ class ArchitectureRulesTest {
         imported = new ClassFileImporter()
                 .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
                 .importPackages("com.mangashelf");
+    }
+
+    @Test
+    void configMustNotDependOnOtherModules() {
+        noClasses()
+                .that().resideInAPackage("..config..")
+                .should().dependOnClassesThat().resideInAnyPackage(
+                        "..identity..",
+                        "..ingestion..",
+                        "..catalog..",
+                        "..storage..",
+                        "..external..",
+                        "..animation..",
+                        "..library..",
+                        "..retrieval..",
+                        "..integration.."
+                )
+                .because("基础设施配置模块 config 不得反向依赖 identity 或业务模块（ADR-001）")
+                .check(imported);
     }
 
     @Test
@@ -112,10 +113,9 @@ class ArchitectureRulesTest {
     }
 
     @Test
-    void noNewCrossModuleRepositoryDependenciesBeyondFrozenBaseline() {
-        Set<String> observed = new TreeSet<>();
-        ArchCondition<JavaClass> onlyFrozenCrossModuleRepositories =
-                new ArchCondition<>("only access own module repositories or frozen baseline pairs") {
+    void noCrossModuleRepositoryDependencies() {
+        ArchCondition<JavaClass> onlyOwnModuleRepositories =
+                new ArchCondition<>("only access repositories within the same top-level module") {
                     @Override
                     public void check(JavaClass origin, ConditionEvents events) {
                         String originModule = topLevelModule(origin);
@@ -133,29 +133,22 @@ class ArchitectureRulesTest {
                                 continue;
                             }
                             String pair = originName + " -> " + topLevelRelativeName(target);
-                            observed.add(pair);
-                            if (!FROZEN_CROSS_MODULE_REPOSITORIES.contains(pair)) {
-                                events.add(SimpleConditionEvent.violated(
-                                        origin,
-                                        "新增跨模块 Repository 依赖: " + pair + "（应改走归属模块的公开 Service 接口）"
-                                ));
-                            }
+                            events.add(SimpleConditionEvent.violated(
+                                    origin,
+                                    "禁止跨模块直连 Repository: " + pair + "（应改走归属模块的公开 Service 接口）"
+                            ));
                         }
                     }
                 };
 
         classes()
                 .that().resideInAPackage("com.mangashelf..")
-                .should(onlyFrozenCrossModuleRepositories)
+                .should(onlyOwnModuleRepositories)
                 .check(imported);
-
-        Set<String> stale = new TreeSet<>(FROZEN_CROSS_MODULE_REPOSITORIES);
-        stale.removeAll(observed);
-        assertTrue(stale.isEmpty(), "冻结清单中存在已消除的跨模块 Repository 依赖，请同步从白名单删除: " + stale);
     }
 
     @Test
-    void noTopLevelModuleCyclesExceptRegisteredConfigIdentity() {
+    void noTopLevelModuleCycles() {
         Map<String, Set<String>> graph = new HashMap<>();
         for (JavaClass origin : imported) {
             String from = topLevelModule(origin);
@@ -164,8 +157,6 @@ class ArchitectureRulesTest {
             for (Dependency dep : origin.getDirectDependenciesFromSelf()) {
                 String to = topLevelModule(dep.getTargetClass());
                 if (to == null || from.equals(to)) continue;
-                // 历史已知唯一登记例外：config.RequestObservabilityFilter 读取 identity.CurrentUser
-                if ("config".equals(from) && "identity".equals(to)) continue;
                 graph.get(from).add(to);
             }
         }
@@ -177,7 +168,7 @@ class ArchitectureRulesTest {
                 cycles.add(String.join(" -> ", cycle));
             }
         }
-        assertTrue(cycles.isEmpty(), "检测到未登记的顶层模块循环依赖: " + cycles);
+        assertTrue(cycles.isEmpty(), "检测到顶层模块循环依赖: " + cycles);
     }
 
     private static List<String> findShortestCycle(String start, Map<String, Set<String>> graph) {

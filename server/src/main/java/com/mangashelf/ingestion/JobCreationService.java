@@ -4,6 +4,7 @@ import tools.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.List;
 import java.util.UUID;
 
 /** 任务 + 待派发记录的幂等创建（事务内，DESIGN 11.1）；各业务模块共用。 */
@@ -36,6 +37,16 @@ public class JobCreationService {
             outbox.insert(jobId, dispatchNo, payloadOf(jobId, dispatchNo, kind));
             return jobId;
         });
+    }
+
+    /** 查询指定上传会话关联的任务列表（供 storage 模块展示上传快照，避免跨模块直连 JobRepository）。 */
+    public List<Job> findByUploadSession(UUID uploadSessionId) {
+        return jobs.findByUploadSession(uploadSessionId);
+    }
+
+    /** 校验任务租约令牌在事务提交前是否仍然有效（供跨模块 JobHandler 执行 Fencing 保护）。 */
+    public boolean isLeaseValid(UUID jobId, UUID leaseToken) {
+        return jobs.isLeaseValid(jobId, leaseToken);
     }
 
     private String payloadOf(UUID jobId, int dispatchNo, String kind) {

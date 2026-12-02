@@ -1,6 +1,6 @@
 package com.mangashelf.retrieval;
 
-import com.mangashelf.catalog.CatalogRepository;
+import com.mangashelf.catalog.CatalogService;
 import com.mangashelf.catalog.ChapterRevision;
 import com.mangashelf.catalog.Page;
 import com.mangashelf.config.MangaShelfProperties;
@@ -10,8 +10,7 @@ import com.mangashelf.ingestion.JobHandler;
 import com.mangashelf.ingestion.JobResult;
 import com.mangashelf.ingestion.PythonTaskRunner;
 import com.mangashelf.ingestion.TaskSpec;
-import com.mangashelf.storage.AssetRepository;
-import com.mangashelf.storage.StorageKeys;
+import com.mangashelf.storage.AssetAccessService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.embedding.EmbeddingModel;
@@ -44,8 +43,8 @@ public class IndexBuildHandler implements JobHandler {
     public static final String EMBEDDING_MODEL_NAME = SearchDocumentSyncService.DEFAULT_EMBEDDING_MODEL;
 
     private final RetrievalRepository retrievals;
-    private final CatalogRepository catalog;
-    private final AssetRepository assets;
+    private final CatalogService catalog;
+    private final AssetAccessService assetAccess;
     private final S3Client s3;
     private final MangaShelfProperties props;
     private final PythonTaskRunner python;
@@ -53,14 +52,14 @@ public class IndexBuildHandler implements JobHandler {
     private final TransactionTemplate tx;
     private final ObjectProvider<EmbeddingModel> embeddingModelProvider;
 
-    public IndexBuildHandler(RetrievalRepository retrievals, CatalogRepository catalog,
-                             AssetRepository assets, S3Client s3, MangaShelfProperties props,
+    public IndexBuildHandler(RetrievalRepository retrievals, CatalogService catalog,
+                             AssetAccessService assetAccess, S3Client s3, MangaShelfProperties props,
                              PythonTaskRunner python, ObjectMapper objectMapper,
                              TransactionTemplate tx,
                              ObjectProvider<EmbeddingModel> embeddingModelProvider) {
         this.retrievals = retrievals;
         this.catalog = catalog;
-        this.assets = assets;
+        this.assetAccess = assetAccess;
         this.s3 = s3;
         this.props = props;
         this.python = python;
@@ -89,7 +88,7 @@ public class IndexBuildHandler implements JobHandler {
         if (!generation.sourceManifestSha256().equals(revision.manifestSha256())) {
             return JobResult.failure("SOURCE_CHANGED", "章节版本清单已变更，请重新触发索引");
         }
-        List<Page> pages = catalog.listPages(revision.id(), 0, Integer.MAX_VALUE);
+        List<Page> pages = catalog.listRevisionPages(revision.id());
         if (pages.isEmpty()) {
             return JobResult.failure("NO_PAGES", "版本没有页面清单");
         }
@@ -99,7 +98,7 @@ public class IndexBuildHandler implements JobHandler {
         Files.createDirectories(workDir.resolve("input"));
         List<TaskSpec.TaskInput> inputs = new ArrayList<>();
         for (Page page : pages) {
-            String key = assets.findObjectKey(page.imageAssetId()).orElseThrow();
+            String key = assetAccess.findObjectKey(page.imageAssetId()).orElseThrow();
             Path target = workDir.resolve("input").resolve(
                     "page-%04d.webp".formatted(page.ordinal())).toAbsolutePath().normalize();
             ctx.progress().emit("download", "下载页面 " + page.ordinal());

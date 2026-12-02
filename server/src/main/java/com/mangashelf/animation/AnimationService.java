@@ -1,6 +1,5 @@
 package com.mangashelf.animation;
 
-import com.mangashelf.catalog.CatalogRepository;
 import com.mangashelf.catalog.CatalogService;
 import com.mangashelf.catalog.ChapterRevision;
 import com.mangashelf.config.ApiException;
@@ -9,7 +8,7 @@ import com.mangashelf.identity.CurrentUser;
 import com.mangashelf.ingestion.Job;
 import com.mangashelf.ingestion.JobCreationService;
 import com.mangashelf.storage.Asset;
-import com.mangashelf.storage.AssetRepository;
+import com.mangashelf.storage.AssetAccessService;
 import com.mangashelf.storage.PresignService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,6 +24,7 @@ import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -40,21 +40,19 @@ public class AnimationService {
     private static final int MAX_PAGE_LIMIT = 50;
 
     private final AnimationRepository animations;
-    private final AssetRepository assets;
-    private final CatalogRepository catalog;
+    private final AssetAccessService assetAccess;
     private final CatalogService catalogService;
     private final JobCreationService jobCreation;
     private final PresignService presign;
     private final TransactionTemplate tx;
     private final org.springframework.jdbc.core.JdbcTemplate jdbc;
 
-    public AnimationService(AnimationRepository animations, AssetRepository assets,
-                            CatalogRepository catalog, CatalogService catalogService,
+    public AnimationService(AnimationRepository animations, AssetAccessService assetAccess,
+                            CatalogService catalogService,
                             JobCreationService jobCreation, PresignService presign,
                             TransactionTemplate tx, org.springframework.jdbc.core.JdbcTemplate jdbc) {
         this.animations = animations;
-        this.assets = assets;
-        this.catalog = catalog;
+        this.assetAccess = assetAccess;
         this.catalogService = catalogService;
         this.jobCreation = jobCreation;
         this.presign = presign;
@@ -248,7 +246,7 @@ public class AnimationService {
     }
 
     private UUID requireAssetOfKind(CurrentUser user, UUID assetId, String kind, String field) {
-        Asset asset = assets.findById(assetId).orElseThrow(() ->
+        Asset asset = assetAccess.findAsset(assetId).orElseThrow(() ->
                 new ApiException(404, "ASSET_NOT_FOUND", "绑定的资产不存在：" + field));
         if (!asset.ownerId().equals(user.id()) && !user.isAdmin()) {
             throw new ApiException(404, "ASSET_NOT_FOUND", "绑定的资产不存在：" + field);
@@ -290,7 +288,7 @@ public class AnimationService {
             if (fresh.videoAssetId() == null) {
                 throw new ApiException(409, "VIDEO_NOT_BOUND", "版本尚未绑定视频资产。");
             }
-            Asset video = assets.findById(fresh.videoAssetId()).orElseThrow();
+            Asset video = assetAccess.findAsset(fresh.videoAssetId()).orElseThrow();
             if (!Asset.STATE_VERIFIED.equals(video.state())) {
                 throw new ApiException(409, "VIDEO_NOT_VERIFIED", "视频资产未通过核验。");
             }
@@ -305,7 +303,7 @@ public class AnimationService {
                 throw new ApiException(409, "SOURCES_REQUIRED", "来源清单为空。");
             }
             for (AnimationSource s : sources) {
-                ChapterRevision chapterRev = catalog.findRevision(s.chapterRevisionId()).orElseThrow();
+                ChapterRevision chapterRev = catalogService.findRevision(s.chapterRevisionId()).orElseThrow();
                 Animation targetAnimation = animations.findAnimation(animation.id()).orElseThrow();
                 if (Animation.VISIBILITY_PUBLIC.equals(targetAnimation.visibility())) {
                     catalogService.requireVisibleWork(user, workIdOf(chapterRev));
@@ -403,7 +401,7 @@ public class AnimationService {
         if (revision.subtitleAssetId() != null) {
             assetIds.add(revision.subtitleAssetId());
         }
-        Map<UUID, String> keysById = assets.findObjectKeysByIds(assetIds);
+        Map<UUID, String> keysById = assetAccess.findObjectKeysByIds(assetIds);
         String videoKey = keysById.get(revision.videoAssetId());
         if (videoKey == null) {
             throw new ApiException(404, "ASSET_NOT_FOUND", "视频资产不存在。");
@@ -484,5 +482,30 @@ public class AnimationService {
         return animations.findWatchProgress(user.id(), animationId)
                 .map(p -> new WatchProgressView(p.revisionId(), p.positionMs(), p.version()))
                 .orElseThrow(() -> new ApiException(404, "PROGRESS_NOT_FOUND", "没有观看进度。"));
+    }
+
+    /** 供集成回传与检索模块调用的公开门面（ADR-001：禁止跨模块直连 AnimationRepository）。 */
+    public Optional<Animation> findAnimation(UUID animationId) {
+        return animations.findAnimation(animationId);
+    }
+
+    public Optional<AnimationRevision> findRevision(UUID revisionId) {
+        return animations.findRevision(revisionId);
+    }
+
+    public Optional<AnimationRevision> findRevisionByOrigin(UUID ownerId, String originClient, String originRunRef) {
+        return animations.findRevisionByOrigin(ownerId, originClient, originRunRef);
+    }
+
+    public void setRevisionOrigin(UUID revisionId, String originClient, String originRunRef) {
+        animations.setOrigin(revisionId, originClient, originRunRef);
+    }
+
+    public boolean hasPageAdaptation(UUID revisionId, int ordinal) {
+        return !animations.findPageAdaptations(revisionId, ordinal).isEmpty();
+    }
+
+    public boolean hasPublishedAnimationForWork(UUID workId) {
+        return animations.countPublishedForWork(workId) > 0;
     }
 }

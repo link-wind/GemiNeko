@@ -5,7 +5,6 @@ import com.mangashelf.config.MangaShelfProperties;
 import com.mangashelf.identity.CurrentUser;
 import com.mangashelf.ingestion.Job;
 import com.mangashelf.ingestion.JobCreationService;
-import com.mangashelf.ingestion.JobRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -33,18 +32,16 @@ public class UploadService {
     private final AssetRepository assets;
     private final PresignService presign;
     private final JobCreationService jobCreation;
-    private final JobRepository jobs;
     private final S3Client s3;
     private final MangaShelfProperties props;
 
     public UploadService(UploadSessionRepository sessions, AssetRepository assets,
                          PresignService presign, JobCreationService jobCreation,
-                         JobRepository jobs, S3Client s3, MangaShelfProperties props) {
+                         S3Client s3, MangaShelfProperties props) {
         this.sessions = sessions;
         this.assets = assets;
         this.presign = presign;
         this.jobCreation = jobCreation;
-        this.jobs = jobs;
         this.s3 = s3;
         this.props = props;
     }
@@ -109,7 +106,7 @@ public class UploadService {
         requireOwned(user, session);
         if (UploadSession.STATUS_VERIFIED.equals(session.status())) {
             // 幂等：已完成的上传返回同一核验任务
-            UUID existing = jobs.findByUploadSession(uploadId).stream()
+            UUID existing = jobCreation.findByUploadSession(uploadId).stream()
                     .filter(j -> Job.KIND_VERIFY.equals(j.kind()))
                     .map(Job::id).findFirst().orElse(null);
             return new CompleteResult(uploadId, session.status(), existing);
@@ -154,7 +151,7 @@ public class UploadService {
         requireOwned(user, session);
         String assetState = session.assetId() == null ? null : assets.findById(session.assetId())
                 .map(Asset::state).orElse(null);
-        java.util.List<UploadSnapshot.JobView> jobViews = jobs.findByUploadSession(uploadId).stream()
+        java.util.List<UploadSnapshot.JobView> jobViews = jobCreation.findByUploadSession(uploadId).stream()
                 .map(j -> new UploadSnapshot.JobView(j.id(), j.kind(), j.status(), j.stage(), j.errorCode()))
                 .toList();
         java.util.List<UploadSnapshot.AssetView> assetViews = assets.findByUploadSession(uploadId).stream()

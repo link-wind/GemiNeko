@@ -1,6 +1,5 @@
 package com.mangashelf.integration;
 
-import com.mangashelf.catalog.CatalogRepository;
 import com.mangashelf.catalog.CatalogService;
 import com.mangashelf.catalog.ChapterRevision;
 import com.mangashelf.catalog.Page;
@@ -9,9 +8,8 @@ import com.mangashelf.config.MangaShelfProperties;
 import com.mangashelf.identity.CurrentUser;
 import com.mangashelf.integration.IntegrationController.ExportManifest;
 import com.mangashelf.integration.IntegrationController.ExportPage;
-import com.mangashelf.integration.IntegrationController.ExportRequest;
 import com.mangashelf.storage.Asset;
-import com.mangashelf.storage.AssetRepository;
+import com.mangashelf.storage.AssetAccessService;
 import com.mangashelf.storage.PresignService;
 import org.springframework.stereotype.Service;
 
@@ -29,19 +27,17 @@ public class ExportService {
 
     public static final int SCHEMA_VERSION = 1;
 
-    private final CatalogRepository catalog;
     private final CatalogService catalogService;
-    private final AssetRepository assets;
+    private final AssetAccessService assetAccess;
     private final PresignService presign;
     private final MangaShelfProperties props;
     private final org.springframework.jdbc.core.JdbcTemplate jdbc;
 
-    public ExportService(CatalogRepository catalog, CatalogService catalogService,
-                         AssetRepository assets, PresignService presign, MangaShelfProperties props,
+    public ExportService(CatalogService catalogService,
+                         AssetAccessService assetAccess, PresignService presign, MangaShelfProperties props,
                          org.springframework.jdbc.core.JdbcTemplate jdbc) {
-        this.catalog = catalog;
         this.catalogService = catalogService;
-        this.assets = assets;
+        this.assetAccess = assetAccess;
         this.presign = presign;
         this.props = props;
         this.jdbc = jdbc;
@@ -50,7 +46,7 @@ public class ExportService {
     public ExportManifest buildManifest(CurrentUser user, UUID chapterRevisionId, List<UUID> pageIds) {
         requirePlatformId();
         ChapterRevision revision = catalogService.requireReadableRevision(user, chapterRevisionId);
-        List<Page> pages = catalog.listPages(chapterRevisionId, 0, Integer.MAX_VALUE);
+        List<Page> pages = catalogService.listRevisionPages(chapterRevisionId);
         if (!pages.isEmpty() && pageIds != null && !pageIds.isEmpty()) {
             Set<UUID> wanted = Set.copyOf(pageIds);
             pages = pages.stream().filter(p -> wanted.contains(p.id())).toList();
@@ -59,7 +55,7 @@ public class ExportService {
             }
         }
         List<ExportPage> items = pages.stream().map(p -> {
-            String sha = assets.findById(p.imageAssetId())
+            String sha = assetAccess.findAsset(p.imageAssetId())
                     .map(Asset::verifiedSha256).orElse(null);
             if (sha == null) {
                 throw new ApiException(409, "PAGE_ASSET_NOT_VERIFIED",
@@ -69,7 +65,7 @@ public class ExportService {
             return new ExportPage(p.id(), p.ordinal(), p.imageAssetId(), sha,
                     url.url(), String.valueOf(url.expiresAt()));
         }).toList();
-        var work = catalog.findWork(workIdOfRevision(chapterRevisionId)).orElseThrow();
+        var work = catalogService.findWork(workIdOfRevision(chapterRevisionId)).orElseThrow();
         return new ExportManifest(SCHEMA_VERSION, props.platformId(),
                 work.id().toString(), revision.chapterId().toString(), chapterRevisionId.toString(),
                 work.readingDirection(), items);
@@ -90,7 +86,7 @@ public class ExportService {
     }
 
     private String objectKey(UUID assetId) {
-        return assets.findObjectKey(assetId).orElseThrow(
+        return assetAccess.findObjectKey(assetId).orElseThrow(
                 () -> new ApiException(404, "ASSET_NOT_FOUND", "页面资产不存在。"));
     }
 }

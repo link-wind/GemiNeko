@@ -1,5 +1,8 @@
 package com.mangashelf.storage;
 
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 import com.mangashelf.config.ApiException;
@@ -57,6 +60,29 @@ public class AssetAccessService {
             throw new ApiException(403, "FORBIDDEN", "无权访问该资产。");
         }
         return presign.presignGet(asset.objectKey(), profileOf(asset.kind()));
+    }
+
+    /** 公开资产/上传会话读取与产物登记门面（ADR-001：避免跨模块直连 AssetRepository / UploadSessionRepository）。 */
+    public Optional<Asset> findAsset(UUID assetId) {
+        return assets.findById(assetId);
+    }
+
+    public Optional<String> findObjectKey(UUID assetId) {
+        return assets.findObjectKey(assetId);
+    }
+
+    public Map<UUID, String> findObjectKeysByIds(List<UUID> assetIds) {
+        return assets.findObjectKeysByIds(assetIds);
+    }
+
+    public UUID registerVerifiedAsset(UUID ownerId, String objectKey, String kind,
+                                      String contentType, long sizeBytes, String sha256,
+                                      UUID uploadSessionId) {
+        return assets.insertVerified(ownerId, objectKey, kind, contentType, sizeBytes, sha256, uploadSessionId);
+    }
+
+    public Optional<UploadSession> findUploadSession(UUID uploadId) {
+        return sessions.findById(uploadId);
     }
 
     private static PresignService.MediaCacheProfile profileOf(String kind) {

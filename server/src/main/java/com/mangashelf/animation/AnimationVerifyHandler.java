@@ -3,13 +3,13 @@ package com.mangashelf.animation;
 import com.mangashelf.config.MangaShelfProperties;
 import com.mangashelf.ingestion.Job;
 import com.mangashelf.ingestion.JobContext;
+import com.mangashelf.ingestion.JobCreationService;
 import com.mangashelf.ingestion.JobHandler;
-import com.mangashelf.ingestion.JobRepository;
 import com.mangashelf.ingestion.JobResult;
 import com.mangashelf.ingestion.PythonTaskRunner;
 import com.mangashelf.ingestion.TaskSpec;
 import com.mangashelf.storage.Asset;
-import com.mangashelf.storage.AssetRepository;
+import com.mangashelf.storage.AssetAccessService;
 import com.mangashelf.storage.StorageKeys;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,21 +52,21 @@ public class AnimationVerifyHandler implements JobHandler {
             "vtt", "text/vtt");
 
     private final AnimationRepository animations;
-    private final AssetRepository assets;
-    private final JobRepository jobs;
+    private final AssetAccessService assetAccess;
+    private final JobCreationService jobCreation;
     private final S3Client s3;
     private final MangaShelfProperties props;
     private final PythonTaskRunner python;
     private final ObjectMapper objectMapper;
     private final TransactionTemplate tx;
 
-    public AnimationVerifyHandler(AnimationRepository animations, AssetRepository assets,
-                                  JobRepository jobs, S3Client s3, MangaShelfProperties props,
+    public AnimationVerifyHandler(AnimationRepository animations, AssetAccessService assetAccess,
+                                  JobCreationService jobCreation, S3Client s3, MangaShelfProperties props,
                                   PythonTaskRunner python, ObjectMapper objectMapper,
                                   TransactionTemplate tx) {
         this.animations = animations;
-        this.assets = assets;
-        this.jobs = jobs;
+        this.assetAccess = assetAccess;
+        this.jobCreation = jobCreation;
         this.s3 = s3;
         this.props = props;
         this.python = python;
@@ -170,7 +170,7 @@ public class AnimationVerifyHandler implements JobHandler {
     public boolean commitVerifiedIfLeased(UUID jobId, UUID leaseToken, AnimationRevision revision,
                                           UUID posterAssetId, UUID subtitleAssetId, JsonNode media) {
         return Boolean.TRUE.equals(tx.execute(status -> {
-            if (!jobs.isLeaseValid(jobId, leaseToken)) {
+            if (!jobCreation.isLeaseValid(jobId, leaseToken)) {
                 return false;
             }
             animations.bindAssetsAndMedia(
@@ -188,7 +188,7 @@ public class AnimationVerifyHandler implements JobHandler {
     private boolean markFailedIfLeased(UUID jobId, UUID leaseToken, UUID revisionId,
                                        String code, String message) {
         return Boolean.TRUE.equals(tx.execute(status -> {
-            if (!jobs.isLeaseValid(jobId, leaseToken)) {
+            if (!jobCreation.isLeaseValid(jobId, leaseToken)) {
                 return false;
             }
             animations.markRevisionStatus(revisionId, AnimationRevision.STATUS_FAILED, code, message);
@@ -197,7 +197,7 @@ public class AnimationVerifyHandler implements JobHandler {
     }
 
     private void downloadTo(Path workDir, String role, UUID assetId, List<TaskSpec.TaskInput> inputs) {
-        String key = assets.findObjectKey(assetId).orElseThrow();
+        String key = assetAccess.findObjectKey(assetId).orElseThrow();
         Path target = workDir.resolve("input").resolve(role).toAbsolutePath().normalize();
         try (ResponseInputStream<GetObjectResponse> in = s3.getObject(GetObjectRequest.builder()
                 .bucket(props.storage().bucket()).key(key).build())) {
@@ -250,7 +250,7 @@ public class AnimationVerifyHandler implements JobHandler {
                 .cacheControl(cacheControl)
                 .build(), RequestBody.fromBytes(content));
         String kind = "POSTER".equals(role) ? Asset.KIND_POSTER : Asset.KIND_SUBTITLE;
-        return tx.execute(status -> assets.insertVerified(job.ownerId(), objectKey, kind,
+        return tx.execute(status -> assetAccess.registerVerifiedAsset(job.ownerId(), objectKey, kind,
                 contentType, content.length, actualSha, null));
     }
 

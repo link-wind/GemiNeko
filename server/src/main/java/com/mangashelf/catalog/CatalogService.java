@@ -4,10 +4,9 @@ import com.mangashelf.config.ApiException;
 import com.mangashelf.identity.CurrentUser;
 import com.mangashelf.ingestion.Job;
 import com.mangashelf.ingestion.JobCreationService;
-import com.mangashelf.storage.AssetRepository;
+import com.mangashelf.storage.AssetAccessService;
 import com.mangashelf.storage.PresignService;
 import com.mangashelf.storage.UploadSession;
-import com.mangashelf.storage.UploadSessionRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -19,6 +18,7 @@ import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -33,18 +33,16 @@ public class CatalogService {
     public static final int MAX_PAGE_LIMIT = 50;
 
     private final CatalogRepository catalog;
-    private final UploadSessionRepository sessions;
-    private final AssetRepository assets;
+    private final AssetAccessService assetAccess;
     private final JobCreationService jobCreation;
     private final PresignService presign;
     private final TransactionTemplate tx;
 
-    public CatalogService(CatalogRepository catalog, UploadSessionRepository sessions,
-                          AssetRepository assets, JobCreationService jobCreation,
-                          PresignService presign, TransactionTemplate tx) {
+    public CatalogService(CatalogRepository catalog, AssetAccessService assetAccess,
+                          JobCreationService jobCreation, PresignService presign,
+                          TransactionTemplate tx) {
         this.catalog = catalog;
-        this.sessions = sessions;
-        this.assets = assets;
+        this.assetAccess = assetAccess;
         this.jobCreation = jobCreation;
         this.presign = presign;
         this.tx = tx;
@@ -204,7 +202,7 @@ public class CatalogService {
         Chapter chapter = catalog.findChapter(chapterId).orElseThrow(() ->
                 new ApiException(404, "CHAPTER_NOT_FOUND", "章节不存在。"));
         requireOwnedWork(user, chapter.workId());
-        UploadSession session = sessions.findById(uploadId).orElseThrow(() ->
+        UploadSession session = assetAccess.findUploadSession(uploadId).orElseThrow(() ->
                 new ApiException(404, "UPLOAD_NOT_FOUND", "上传会话不存在。"));
         if (!session.ownerId().equals(user.id()) && !user.isAdmin()) {
             throw new ApiException(404, "UPLOAD_NOT_FOUND", "上传会话不存在。");
@@ -337,7 +335,7 @@ public class CatalogService {
                 assetIds.add(p.thumbnailAssetId());
             }
         }
-        Map<UUID, String> keysById = assets.findObjectKeysByIds(assetIds);
+        Map<UUID, String> keysById = assetAccess.findObjectKeysByIds(assetIds);
         List<PageView> views = pages.stream().map(p -> {
             String imageKey = keysById.get(p.imageAssetId());
             if (imageKey == null) {
@@ -369,6 +367,27 @@ public class CatalogService {
             return;
         }
         catalog.updateWorkDescription(workId, description);
+    }
+
+    /** 供跨模块物化/导出/检索调用的公开只读与建作品门面（ADR-001：禁止跨模块直连 CatalogRepository）。 */
+    public UUID createWorkId(UUID ownerId, String title, String description) {
+        return catalog.insertWork(ownerId, title, description);
+    }
+
+    public Optional<Work> findWork(UUID workId) {
+        return catalog.findWork(workId);
+    }
+
+    public Optional<ChapterRevision> findRevision(UUID revisionId) {
+        return catalog.findRevision(revisionId);
+    }
+
+    public List<Page> listRevisionPages(UUID revisionId) {
+        return catalog.listPages(revisionId, 0, Integer.MAX_VALUE);
+    }
+
+    public List<Work> searchWorksByTitle(UUID viewerId, String query, int limit) {
+        return catalog.searchWorksByTitle(viewerId, query, limit);
     }
 
     // ── 游标（created_at, id 稳定键；页序游标为 ordinal）──

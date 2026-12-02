@@ -30,3 +30,8 @@ Wave 0 源码审计（基线 `6533126`）显示当前后端采用单一 Java 工
 
 - **验证**：`ArchitectureRulesTest` 在每次 `mvnw test` 与 GitHub Actions CI 中自动执行；Wave 1-A 合并后确认 `ingestion` 零业务域反向依赖、`works` 跨模块多写为 0。
 - **重新评估条件**：当单一模块（如 Provider 抓取、Search 索引或计算型 Worker）出现明确的独立资源/团队扩缩容瓶颈，且单体隔离手段（队列分组、连接池隔离、Bulkhead）实测不足时，再单独起草服务化 ADR。
+
+## 演进记录（2026-12-02 · Wave 1-B / Wave 1-C）
+
+- **Wave 1-B**：清零全部 Controller 裸 `JdbcTemplate` 豁免（`MangaProgressController`、`SeoController` 下沉至 `MangaProgressRepository`、`SeoRepository` + `SeoRenderService`），拆解 `BangumiService` 并将 `bangumi_subjects` SQL 收口至 `BangumiRepository`。
+- **Wave 1-C**：通过 `config.RequestPrincipal` 解耦最后一组 `config <-> identity` 循环，并将剩余 16 处跨模块 `Repository` 引用全部收口至 `JobCreationService`、`AssetAccessService`、`CatalogService`、`AnimationService`。至此 `ArchitectureRulesTest` 达成 **零模块循环（严格 10 模块 DAG）、零跨模块 Repository、零 Controller 裸 JdbcTemplate、零跨模块写表** 的全量零例外硬门禁。

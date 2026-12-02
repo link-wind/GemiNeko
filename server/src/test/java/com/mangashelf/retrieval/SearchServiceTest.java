@@ -1,7 +1,7 @@
 package com.mangashelf.retrieval;
 
-import com.mangashelf.animation.AnimationRepository;
-import com.mangashelf.catalog.CatalogRepository;
+import com.mangashelf.animation.AnimationService;
+import com.mangashelf.catalog.CatalogService;
 import com.mangashelf.catalog.Work;
 import com.mangashelf.config.ApiException;
 import com.mangashelf.identity.CurrentUser;
@@ -38,8 +38,8 @@ class SearchServiceTest {
     @Test
     void titleModeNeverCallsEmbeddingModel() {
         RetrievalRepository retrievals = mock(RetrievalRepository.class);
-        CatalogRepository catalog = mock(CatalogRepository.class);
-        AnimationRepository animations = mock(AnimationRepository.class);
+        CatalogService catalog = mock(CatalogService.class);
+        AnimationService animations = mock(AnimationService.class);
         @SuppressWarnings("unchecked")
         ObjectProvider<EmbeddingModel> provider = mock(ObjectProvider.class);
         EmbeddingModel model = mock(EmbeddingModel.class);
@@ -59,8 +59,8 @@ class SearchServiceTest {
     @Test
     void semanticModeWithoutModelFailsExplicitly() {
         RetrievalRepository retrievals = mock(RetrievalRepository.class);
-        CatalogRepository catalog = mock(CatalogRepository.class);
-        AnimationRepository animations = mock(AnimationRepository.class);
+        CatalogService catalog = mock(CatalogService.class);
+        AnimationService animations = mock(AnimationService.class);
         @SuppressWarnings("unchecked")
         ObjectProvider<EmbeddingModel> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(null);
@@ -75,8 +75,8 @@ class SearchServiceTest {
     @Test
     void hasAnimationFiltersWorkHits() {
         RetrievalRepository retrievals = mock(RetrievalRepository.class);
-        CatalogRepository catalog = mock(CatalogRepository.class);
-        AnimationRepository animations = mock(AnimationRepository.class);
+        CatalogService catalog = mock(CatalogService.class);
+        AnimationService animations = mock(AnimationService.class);
         @SuppressWarnings("unchecked")
         ObjectProvider<EmbeddingModel> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(null);
@@ -84,8 +84,8 @@ class SearchServiceTest {
         Work plain = work("没有动画的作品");
         when(retrievals.searchChunks(VIEWER.id(), "作品", 10)).thenReturn(List.of());
         when(catalog.searchWorksByTitle(VIEWER.id(), "作品", 10)).thenReturn(List.of(animated, plain));
-        when(animations.countPublishedForWork(animated.id())).thenReturn(1);
-        when(animations.countPublishedForWork(plain.id())).thenReturn(0);
+        when(animations.hasPublishedAnimationForWork(animated.id())).thenReturn(true);
+        when(animations.hasPublishedAnimationForWork(plain.id())).thenReturn(false);
 
         var service = new SearchService(retrievals, catalog, animations, provider);
         var filtered = service.search(VIEWER, "作品", SearchService.Mode.TITLE, true, 10);

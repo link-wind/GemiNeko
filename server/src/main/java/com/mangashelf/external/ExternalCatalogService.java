@@ -1,6 +1,6 @@
 package com.mangashelf.external;
 
-import com.mangashelf.catalog.CatalogRepository;
+import com.mangashelf.catalog.CatalogService;
 import com.mangashelf.config.ApiException;
 import com.mangashelf.config.HotspotCache;
 import com.mangashelf.identity.CurrentUser;
@@ -25,7 +25,7 @@ public class ExternalCatalogService {
 
     private final ExternalCatalogRepository catalogItems;
     private final ExternalRepository externals;
-    private final CatalogRepository catalog;
+    private final CatalogService catalogService;
     private final JobCreationService jobCreation;
     private final TransactionTemplate tx;
     private final ObjectMapper objectMapper;
@@ -38,7 +38,7 @@ public class ExternalCatalogService {
 
     @org.springframework.beans.factory.annotation.Autowired
     public ExternalCatalogService(ExternalCatalogRepository catalogItems, ExternalRepository externals,
-                                  CatalogRepository catalog, JobCreationService jobCreation,
+                                  CatalogService catalogService, JobCreationService jobCreation,
                                   TransactionTemplate tx, ObjectMapper objectMapper,
                                   org.springframework.jdbc.core.JdbcTemplate jdbc,
                                   HotspotCache hotspotCache,
@@ -46,7 +46,7 @@ public class ExternalCatalogService {
                                   RuleEngine ruleEngine) {
         this.catalogItems = catalogItems;
         this.externals = externals;
-        this.catalog = catalog;
+        this.catalogService = catalogService;
         this.jobCreation = jobCreation;
         this.tx = tx;
         this.objectMapper = objectMapper;
@@ -57,11 +57,11 @@ public class ExternalCatalogService {
     }
 
     ExternalCatalogService(ExternalCatalogRepository catalogItems, ExternalRepository externals,
-                           CatalogRepository catalog, JobCreationService jobCreation,
+                           CatalogService catalogService, JobCreationService jobCreation,
                            TransactionTemplate tx, ObjectMapper objectMapper,
                            org.springframework.jdbc.core.JdbcTemplate jdbc,
                            HotspotCache hotspotCache) {
-        this(catalogItems, externals, catalog, jobCreation, tx, objectMapper, jdbc, hotspotCache, null, null);
+        this(catalogItems, externals, catalogService, jobCreation, tx, objectMapper, jdbc, hotspotCache, null, null);
     }
 
     // ── 同步 ──
@@ -556,7 +556,7 @@ public class ExternalCatalogService {
             var fresh = catalogItems.lockItem(itemId).orElseThrow(
                     () -> new ApiException(404, "ITEM_NOT_FOUND", "目录条目不存在。"));
             if (fresh.workId() != null) return new Materialized(fresh.workId(), false);
-            UUID wid = catalog.insertWork(user.id(), fresh.name(), fresh.remarks());
+            UUID wid = catalogService.createWorkId(user.id(), fresh.name(), fresh.remarks());
             if (externals.copyCatalogEpisodes(itemId, wid) == 0) {
                 for (var ep : parseEpisodes(fresh)) {
                     externals.insertEpisode(UUID.randomUUID(), wid, fresh.sourceId(),

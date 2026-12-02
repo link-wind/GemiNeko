@@ -27,7 +27,7 @@ public class RequestObservabilityFilter extends OncePerRequestFilter {
         MDC.put("request_id", requestId);
         response.setHeader("X-Request-Id", requestId);
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth != null && auth.getPrincipal() instanceof com.mangashelf.identity.CurrentUser user) {
+        if (auth != null && auth.getPrincipal() instanceof RequestPrincipal user) {
             MDC.put("user_id", user.id().toString());
         }
         try {

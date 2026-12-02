@@ -1,7 +1,6 @@
 package com.mangashelf.integration;
 
 import com.mangashelf.animation.Animation;
-import com.mangashelf.animation.AnimationRepository;
 import com.mangashelf.animation.AnimationRevision;
 import com.mangashelf.animation.AnimationService;
 import com.mangashelf.config.ApiException;
@@ -26,11 +25,9 @@ public class PublicationService {
     public static final String ORIGIN_CLIENT = "mangaweaver";
     public static final int SCHEMA_VERSION = 1;
 
-    private final AnimationRepository animations;
     private final AnimationService animationService;
 
-    public PublicationService(AnimationRepository animations, AnimationService animationService) {
-        this.animations = animations;
+    public PublicationService(AnimationService animationService) {
         this.animationService = animationService;
     }
 
@@ -38,7 +35,7 @@ public class PublicationService {
         if (!"mangaweaver".equals(ORIGIN_CLIENT)) { // 常量自检，防误改
             throw new IllegalStateException("origin client mismatch");
         }
-        var existing = animations.findRevisionByOrigin(user.id(), ORIGIN_CLIENT, request.originRunRef());
+        var existing = animationService.findRevisionByOrigin(user.id(), ORIGIN_CLIENT, request.originRunRef());
         if (existing.isPresent()) {
             return toDraft(existing.get());
         }
@@ -46,7 +43,7 @@ public class PublicationService {
         Animation animation;
         if (request.animationId() != null) {
             // 定向换版：客户端携带上一次发布回执中的 animationId
-            animation = animations.findAnimation(request.animationId()).orElseThrow(
+            animation = animationService.findAnimation(request.animationId()).orElseThrow(
                     () -> new ApiException(404, "ANIMATION_NOT_FOUND", "目标动画不存在。"));
             if (!animation.ownerId().equals(user.id()) && !user.isAdmin()) {
                 throw new ApiException(404, "ANIMATION_NOT_FOUND", "目标动画不存在。");
@@ -64,20 +61,20 @@ public class PublicationService {
         }
         AnimationService.RevisionCreated created =
                 animationService.createRevision(user, animation.id());
-        AnimationRevision revision = animations.findRevision(created.revisionId()).orElseThrow();
+        AnimationRevision revision = animationService.findRevision(created.revisionId()).orElseThrow();
         animationService.registerSources(user, revision.id(),
                 request.sources().stream()
                         .map(s -> new AnimationService.SourceRequest(s.chapterRevisionId(),
                                 s.pageStart(), s.pageEnd(), s.ordinal()))
                         .toList());
-        animations.setOrigin(revision.id(), ORIGIN_CLIENT, request.originRunRef());
+        animationService.setRevisionOrigin(revision.id(), ORIGIN_CLIENT, request.originRunRef());
         log.info("publication draft {} created for animation {} by {} (run {})",
                 revision.id(), animation.id(), user.id(), request.originRunRef());
         return toDraft(revision);
     }
 
     public PublicationDraft status(CurrentUser user, String originRunRef) {
-        AnimationRevision revision = animations
+        AnimationRevision revision = animationService
                 .findRevisionByOrigin(user.id(), ORIGIN_CLIENT, originRunRef)
                 .orElseThrow(() -> new ApiException(404, "PUBLICATION_NOT_FOUND",
                         "没有找到该发布键对应的草稿。"));
@@ -85,7 +82,7 @@ public class PublicationService {
     }
 
     private PublicationDraft toDraft(AnimationRevision revision) {
-        Animation animation = animations.findAnimation(revision.animationId()).orElseThrow();
+        Animation animation = animationService.findAnimation(revision.animationId()).orElseThrow();
         boolean published = Animation.STATUS_PUBLISHED.equals(animation.status())
                 && AnimationRevision.STATUS_PUBLISHED.equals(revision.status())
                 && revision.id().equals(animation.currentRevisionId());
