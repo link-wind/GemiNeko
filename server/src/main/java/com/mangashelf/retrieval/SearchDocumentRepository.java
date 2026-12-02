@@ -15,6 +15,8 @@ import java.util.UUID;
 @Repository
 public class SearchDocumentRepository {
 
+    private static final String EXCLUDE_TERM = "AND search_text NOT ILIKE ? ESCAPE '\\' ";
+
     public static final String TYPE_WORK = "WORK";
     public static final String TYPE_ANIMATION = "ANIMATION";
     public static final String TYPE_ANIME_CATALOG = "ANIME_CATALOG";
@@ -110,7 +112,8 @@ public class SearchDocumentRepository {
      * 结合整串 trigram、word_similarity（解决长文档分母稀释）与多词拆分命中（解决空格分隔多关键词），
      * 复用既有 gin_trgm_ops 索引。
      */
-    public List<Candidate> searchLexical(UUID viewerId, String query, String docTypeFilter, int limit) {
+    public List<Candidate> searchLexical(UUID viewerId, String query, String docTypeFilter, int limit,
+                                         List<String> excludeTerms) {
         String q = query.trim();
         String likePattern = "%" + likeEscape(q) + "%";
         List<String> terms = splitQueryTerms(q);
@@ -173,6 +176,7 @@ public class SearchDocumentRepository {
                 + "FROM search_documents "
                 + "WHERE " + DOCUMENT_ACCESS
                 + (hasType ? "AND doc_type = ? " : "")
+                + EXCLUDE_TERM.repeat(excludeTerms.size())
                 + "AND " + matchClause + " "
                 + "ORDER BY score DESC, id ASC "
                 + "LIMIT ?";
@@ -182,6 +186,7 @@ public class SearchDocumentRepository {
         allArgs.add(viewerId);
         allArgs.add(viewerId);
         if (hasType) allArgs.add(docTypeFilter);
+        excludeTerms.forEach(term -> allArgs.add("%" + likeEscape(term) + "%"));
         allArgs.addAll(matchArgs);
         allArgs.add(limit);
 
@@ -214,7 +219,7 @@ public class SearchDocumentRepository {
      * 方案 B：pgvector 余弦语义召回（授权前置 + 同模型过滤，严禁混用不同模型向量）。
      */
     public List<Candidate> searchVector(UUID viewerId, String vectorLiteral, String embeddingModel,
-                                        String docTypeFilter, int limit) {
+                                        String docTypeFilter, int limit, List<String> excludeTerms) {
         String typeClause = (docTypeFilter == null || docTypeFilter.isBlank()) ? "" : " AND doc_type = ? ";
         String sql = """
                 SELECT id, doc_type, target_id, title, alt_titles, body, source_label,
@@ -224,13 +229,16 @@ public class SearchDocumentRepository {
                 """ + DOCUMENT_ACCESS + """
                    AND embedding IS NOT NULL
                    AND embedding_model = ?
-                """ + typeClause + """
+                """ + typeClause + EXCLUDE_TERM.repeat(excludeTerms.size()) + """
                  ORDER BY embedding <=> ?::vector ASC, id ASC
                  LIMIT ?
                 """;
-        Object[] args = (docTypeFilter == null || docTypeFilter.isBlank())
-                ? new Object[]{vectorLiteral, viewerId, viewerId, viewerId, embeddingModel, vectorLiteral, limit}
-                : new Object[]{vectorLiteral, viewerId, viewerId, viewerId, embeddingModel, docTypeFilter, vectorLiteral, limit};
+        List<Object> args = new java.util.ArrayList<>();
+        java.util.Collections.addAll(args, vectorLiteral, viewerId, viewerId, viewerId, embeddingModel);
+        if (!typeClause.isEmpty()) args.add(docTypeFilter);
+        excludeTerms.forEach(term -> args.add("%" + likeEscape(term) + "%"));
+        args.add(vectorLiteral);
+        args.add(limit);
         return jdbc.query(sql, (rs, i) -> new Candidate(
                 rs.getLong("id"),
                 rs.getString("doc_type"),
@@ -240,7 +248,7 @@ public class SearchDocumentRepository {
                 rs.getString("body"),
                 rs.getString("source_label"),
                 rs.getDouble("score")
-        ), args);
+        ), args.toArray());
     }
 
     /** 测量主表与各索引实际磁盘体积（用于 Benchmark 成本报告）。 */

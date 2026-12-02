@@ -4,6 +4,8 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import AnimePosterCard from '../components/AnimePosterCard'
+import CatalogLinkManager from '../components/CatalogLinkManager'
+import CatalogLinksSection from '../components/CatalogLinksSection'
 import CoverImage from '../components/CoverImage'
 import {
   CalendarIcon, CheckCircleIcon, FilmIcon, HeartIcon, LayersIcon, PlayIcon, StarIcon,
@@ -64,6 +66,7 @@ export default function CatalogDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
   const { me } = useAuth()
+  const [catalogLinksRevision, setCatalogLinksRevision] = useState(0)
   const { showToast } = useToast()
   const { favIds, busyId: simBusyId, toggle: toggleSimFav } = useCatalogFavorites()
 
@@ -486,6 +489,15 @@ export default function CatalogDetail() {
           </div>
         </div>
       </section>
+
+      {id && (
+        <CatalogLinksSection key={`${id}:${catalogLinksRevision}`}
+                             endpoint={`/api/v1/catalog-items/${encodeURIComponent(id)}/related-manga`}
+                             heading="原作漫画" />
+      )}
+      {id && me?.role === 'ADMIN' && (
+        <CatalogLinkManager key={id} animeId={id} onChange={() => setCatalogLinksRevision(value => value + 1)} />
+      )}
 
       {/* 内嵌多线路分集选集（季番 4 列大号横式分集卡 / 长番 6 列宽胶囊） */}
       <section id="episodes" style={{ marginTop: 32 }}>

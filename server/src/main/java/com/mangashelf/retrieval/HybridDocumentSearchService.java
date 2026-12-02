@@ -86,6 +86,18 @@ public class HybridDocumentSearchService {
 
     public DocumentSearchResponse search(UUID viewerId, String query, Strategy strategy,
                                          String docTypeFilter, int limit, SearchOptions options) {
+        return search(viewerId, query, strategy, docTypeFilter, limit, options, List.of());
+    }
+
+    public DocumentSearchResponse search(UUID viewerId, String query, Strategy strategy,
+                                         String docTypeFilter, int limit, List<String> excludeTerms) {
+        return search(viewerId, query, strategy, docTypeFilter, limit, SearchOptions.DEFAULT,
+                excludeTerms.stream().map(String::strip).distinct().toList());
+    }
+
+    private DocumentSearchResponse search(UUID viewerId, String query, Strategy strategy,
+                                          String docTypeFilter, int limit, SearchOptions options,
+                                          List<String> excludeTerms) {
         int effectiveLimit = Math.min(Math.max(limit, 1), MAX_LIMIT);
         EmbeddingModel model = embeddingModelProvider.getIfAvailable();
         boolean needsVector = strategy != Strategy.LEXICAL;
@@ -100,7 +112,7 @@ public class HybridDocumentSearchService {
 
         List<SearchDocumentRepository.Candidate> lexicalHits = strategy == Strategy.VECTOR
                 ? List.of()
-                : docs.searchLexical(viewerId, query, docTypeFilter, candidateLimit);
+                : docs.searchLexical(viewerId, query, docTypeFilter, candidateLimit, excludeTerms);
 
         List<SearchDocumentRepository.Candidate> vectorHits = List.of();
         if (needsVector) {
@@ -109,7 +121,7 @@ public class HybridDocumentSearchService {
             metrics.recordEmbed("query", Duration.ofNanos(System.nanoTime() - embedStart));
             String vecLiteral = SearchDocumentSyncService.formatVector(vec);
             vectorHits = docs.searchVector(viewerId, vecLiteral,
-                    SearchDocumentSyncService.DEFAULT_EMBEDDING_MODEL, docTypeFilter, candidateLimit);
+                    SearchDocumentSyncService.DEFAULT_EMBEDDING_MODEL, docTypeFilter, candidateLimit, excludeTerms);
         }
 
         List<DocumentHit> finalHits = switch (strategy) {

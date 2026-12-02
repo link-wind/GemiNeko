@@ -563,6 +563,47 @@ button.login-code-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 }
 .detail-sec-bar.is-rose { background: var(--rose); }
 
+.detail-catalog-links { margin-top: 32px; }
+.detail-catalog-link-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.detail-catalog-link-list li { min-width: 0; max-width: 100%; }
+.detail-catalog-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--ink);
+  background: var(--card);
+  overflow-wrap: anywhere;
+}
+.detail-catalog-link:hover { color: var(--accent-strong); }
+
+.catalog-link-manager {
+  margin-top: 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+}
+.catalog-link-manager summary { cursor: pointer; font-weight: 700; }
+.catalog-link-manager-body { display: grid; gap: 12px; margin-top: 12px; }
+.catalog-link-manager-body form { align-items: end; }
+.catalog-link-manager-body label { display: grid; gap: 4px; min-width: 0; max-width: 100%; }
+.catalog-link-manager-body input, .catalog-link-manager-body select { max-width: 100%; }
+.catalog-link-manager-list { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.catalog-link-manager-list li { min-width: 0; overflow-wrap: anywhere; }
+.catalog-link-manager-list p { margin: 2px 0 0; }
+
 /* 下方 8:4 剧情简介 + 作品资料分栏 */
 .detail-synopsis-grid {
   display: grid;

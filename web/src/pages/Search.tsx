@@ -1,5 +1,5 @@
 import { BookOpen, Clock, Flame, Search as SearchIcon, Sparkles, Trash2, X } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import AnimePosterCard from '../components/AnimePosterCard'
@@ -42,13 +42,12 @@ function mangaHref(source: string, id: string, title: string, workId?: string | 
 /** 现代全站搜索页：丰富探索空态（最近搜索 + 热门词 + 题材）+ 计数 Tab + 统一海报卡片 + 骨架屏。 */
 export default function Search() {
   const [params, setParams] = useSearchParams()
-  const [q, setQ] = useState(params.get('q') ?? '')
-  const [catalog, setCatalog] = useState<CatalogHit[]>([])
-  const [mangaHits, setMangaHits] = useState<UnifiedMangaHit[]>([])
+  const q = params.get('q') ?? ''
+  const query = q.trim()
   const [tab, setTab] = useState<FilterTab>('all')
-  const [searched, setSearched] = useState(false)
-  const [loading, setLoading] = useState(false)
-  const [errors, setErrors] = useState<string[]>([])
+  const [result, setResult] = useState<{
+    query: string; catalog: CatalogHit[]; manga: UnifiedMangaHit[]; errors: string[]
+  } | null>(null)
   const [recent, setRecent] = useState<string[]>(loadRecentSearches)
   const [hotAnime, setHotAnime] = useState<string[]>([])
   const [hotManga, setHotManga] = useState<string[]>([])
@@ -71,56 +70,46 @@ export default function Search() {
     })
   }, [])
 
-  const run = useCallback(async (query: string) => {
-    const trimmed = query.trim()
-    if (!trimmed) {
-      setCatalog([]); setMangaHits([]); setSearched(false); setErrors([])
-      return
-    }
-    pushRecentSearch(trimmed)
-    setRecent(loadRecentSearches())
-    setLoading(true)
-    const nextErrors: string[] = []
-
-    const animePromise = api.get<{ items: CatalogHit[] }>(
-      `/api/v1/catalog-items?limit=14&page=1&q=${encodeURIComponent(trimmed)}`,
-    ).then(r => {
-      setCatalog(r.items)
-    }).catch(e => {
-      setCatalog([])
-      nextErrors.push(`番剧检索失败：${e instanceof Error ? e.message : '未知错误'}`)
-    })
-
-    const mangaPromise = api.get<{ items: UnifiedMangaHit[] }>(
-      `/api/v1/manga-discovery/search?q=${encodeURIComponent(trimmed)}&source=all&limit=21`,
-    ).then(r => {
-      const cleaned = (r.items ?? []).filter(m => m.title && !/^(?:sitemap|robots|index)$/i.test(m.title.trim()))
-      setMangaHits(cleaned)
-    }).catch(e => {
-      setMangaHits([])
-      nextErrors.push(`漫画检索失败：${e instanceof Error ? e.message : '未知错误'}`)
-    })
-
-    await Promise.all([animePromise, mangaPromise])
-    setErrors(nextErrors)
-    setSearched(true)
-    setLoading(false)
-  }, [])
+  function setQ(value: string) {
+    const next = new URLSearchParams(params)
+    if (value) next.set('q', value)
+    else next.delete('q')
+    setParams(next, { replace: true, preventScrollReset: true })
+  }
 
   useEffect(() => {
-    const t = setTimeout(() => {
-      const trimmed = q.trim()
-      const current = params.get('q') ?? ''
-      if (trimmed !== current) {
-        const next = new URLSearchParams(params)
-        if (trimmed) next.set('q', trimmed)
-        else next.delete('q')
-        setParams(next, { replace: true })
-      }
-      void run(q)
+    if (!query) {
+      setResult(null)
+      return
+    }
+    let active = true
+    const timer = setTimeout(async () => {
+      pushRecentSearch(query)
+      setRecent(loadRecentSearches())
+
+      const term = encodeURIComponent(query)
+      const [anime, manga] = await Promise.allSettled([
+        api.get<{ items: CatalogHit[] }>(`/api/v1/catalog-items?limit=14&page=1&q=${term}`),
+        api.get<{ items: UnifiedMangaHit[] }>(`/api/v1/manga-discovery/search?q=${term}&source=all&limit=21`),
+      ])
+      if (!active) return
+      const errors: string[] = []
+      if (anime.status === 'rejected') errors.push(`番剧检索失败：${anime.reason instanceof Error ? anime.reason.message : '未知错误'}`)
+      if (manga.status === 'rejected') errors.push(`漫画检索失败：${manga.reason instanceof Error ? manga.reason.message : '未知错误'}`)
+      setResult({
+        query,
+        catalog: anime.status === 'fulfilled' ? anime.value.items ?? [] : [],
+        manga: manga.status === 'fulfilled'
+          ? (manga.value.items ?? []).filter(m => m.title && !/^(?:sitemap|robots|index)$/i.test(m.title.trim()))
+          : [],
+        errors,
+      })
     }, 320)
-    return () => clearTimeout(t)
-  }, [q, run])
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [query])
 
   function applyQuery(term: string) {
     setQ(term)
@@ -132,7 +121,15 @@ export default function Search() {
     setRecent([])
   }
 
+  const current = result?.query === query ? result : null
+  const catalog = current?.catalog ?? []
+  const mangaHits = current?.manga ?? []
+  const errors = current?.errors ?? []
+  const searched = current !== null
+  const loading = Boolean(query) && !searched
   const totalCount = catalog.length + mangaHits.length
+  const tabLabel = tab === 'anime' ? '番剧' : '漫画'
+  const isTabEmpty = tab === 'anime' ? catalog.length === 0 : mangaHits.length === 0
   const showAnime = (tab === 'all' || tab === 'anime') && catalog.length > 0
   const showManga = (tab === 'all' || tab === 'manga') && mangaHits.length > 0
 
@@ -265,7 +262,7 @@ export default function Search() {
           <div className="card-grid">
             {catalog.map(c => {
               const status = formatStatusLabel(c.remarks)
-              const detailHref = c.workId ? `/works/${c.workId}` : `/catalog/${c.id}`
+              const detailHref = `/catalog/${c.id}`
               const playHref = c.workId ? `/works/${c.workId}` : `/browse/${c.id}`
               return (
                 <AnimePosterCard
@@ -322,6 +319,17 @@ export default function Search() {
             })}
           </div>
         </section>
+      )}
+
+      {searched && totalCount > 0 && tab !== 'all' && isTabEmpty
+        && !errors.some(error => error.startsWith(tabLabel)) && (
+          <div style={{ marginTop: 24 }}>
+            <EmptyState
+              icon={<SearchIcon size={22} />}
+              title={`当前关键词没有${tabLabel}结果`}
+              action={<button type="button" className="pill" onClick={() => setTab('all')}>查看全部结果</button>}
+            />
+          </div>
       )}
 
       {searched && !loading && totalCount === 0 && errors.length === 0 && (

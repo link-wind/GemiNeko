@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import AnimePosterCard from '../components/AnimePosterCard'
+import CatalogLinksSection from '../components/CatalogLinksSection'
 import CoverImage from '../components/CoverImage'
 import {
   BookOpenIcon, CalendarIcon, CheckCircleIcon, HeartIcon, LayersIcon, TagIcon,
@@ -64,6 +65,9 @@ export default function ExternalMangaDetail() {
   const recFav = useMangaFavorites()
 
   const source = params.get('source') ?? 'copymanga'
+  const relatedAnimeEndpoint = mangaId
+    ? `/api/v1/manga-catalog/related-anime?${new URLSearchParams({ source, mangaId })}`
+    : null
   const lang = 'zh'
   const [detail, setDetail] = useState<Detail | null>(null)
   const [asc, setAsc] = useState(true)
@@ -482,6 +486,10 @@ export default function ExternalMangaDetail() {
           </div>
         </div>
       </section>
+
+      {relatedAnimeEndpoint && (
+        <CatalogLinksSection key={relatedAnimeEndpoint} endpoint={relatedAnimeEndpoint} heading="关联动画" />
+      )}
 
       {/* 卡片化章节目录 */}
       <section id="chapters" style={{ marginTop: 32 }}>

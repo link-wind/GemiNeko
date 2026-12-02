@@ -73,7 +73,8 @@ public class SearchController {
     public record DocumentSearchRequest(@NotBlank @Size(max = 100) String q,
                                         String strategy,
                                         String docType,
-                                        Integer limit) {
+                                        Integer limit,
+                                        @Size(max = 8) List<@NotBlank @Size(max = 60) String> excludeTerms) {
     }
 
     @PostMapping("/search")
@@ -96,7 +97,8 @@ public class SearchController {
                 : HybridDocumentSearchService.Strategy.LEXICAL;
         var strategy = HybridDocumentSearchService.Strategy.parse(request.strategy(), defaultStrategy);
         int limit = request.limit() == null || request.limit() <= 0 ? 10 : request.limit();
-        return documentSearch.search(user.id(), request.q(), strategy, request.docType(), limit);
+        return documentSearch.search(user.id(), request.q(), strategy, request.docType(), limit,
+                request.excludeTerms() == null ? List.of() : request.excludeTerms());
     }
 
     /** 管理员显式同步站内作品/动画/番剧与漫画目录至统一检索文档表。 */

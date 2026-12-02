@@ -201,6 +201,25 @@ class HybridSearchBenchmarkIT {
     }
 
     @Test
+    @Transactional
+    void excludesLiteralTermsAcrossAllRankingStrategies() {
+        UUID work = keyToTargetId.get("work-01");
+        UUID animation = keyToTargetId.get("anim-01");
+        jdbc.update("UPDATE search_documents SET search_text = search_text || ' A_B 100%' WHERE target_id = ?", animation);
+        jdbc.update("UPDATE search_documents SET search_text = search_text || ' AXB 1000' WHERE target_id = ?", work);
+
+        for (var strategy : HybridDocumentSearchService.Strategy.values()) {
+            var baseline = searchService.search(viewerB, "Fog Harbor Train", strategy, null, 10).hits();
+            assertTrue(baseline.stream().anyMatch(hit -> hit.targetId().equals(animation)));
+            for (String term : List.of("A_B", "100%")) {
+                var hits = searchService.search(viewerB, "Fog Harbor Train", strategy, null, 10, List.of(term)).hits();
+                assertFalse(hits.stream().anyMatch(hit -> hit.targetId().equals(animation)));
+                assertTrue(hits.stream().anyMatch(hit -> hit.targetId().equals(work)));
+            }
+        }
+    }
+
+    @Test
     void allFourStrategiesEnforcePermissionIsolationBeforeRecall() {
         List<String> privateQueries = List.of(
                 "绯红星门计划",
