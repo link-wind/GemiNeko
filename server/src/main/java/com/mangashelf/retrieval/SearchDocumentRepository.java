@@ -10,8 +10,7 @@ import java.util.UUID;
 
 /**
  * 站内统一检索文档仓储（V28 search_documents）：
- * 显式 SQL + 前置权限过滤（is_public = true OR owner_id = :viewerId），
- * 确保私人作品在字面、语义、混合与重排四组策略中均零泄漏。
+ * 字面和向量召回均在候选排序前核验权限，站内内容读取权威状态。
  */
 @Repository
 public class SearchDocumentRepository {
@@ -20,6 +19,22 @@ public class SearchDocumentRepository {
     public static final String TYPE_ANIMATION = "ANIMATION";
     public static final String TYPE_ANIME_CATALOG = "ANIME_CATALOG";
     public static final String TYPE_MANGA_CATALOG = "MANGA_CATALOG";
+
+    private static final String DOCUMENT_ACCESS = """
+            CASE doc_type
+                WHEN 'WORK' THEN EXISTS (
+                    SELECT 1 FROM works w
+                     WHERE w.id = search_documents.target_id
+                       AND (w.owner_id = ? OR (w.visibility = 'PUBLIC' AND w.status = 'PUBLISHED'))
+                )
+                WHEN 'ANIMATION' THEN EXISTS (
+                    SELECT 1 FROM animations a
+                     WHERE a.id = search_documents.target_id
+                       AND (a.owner_id = ? OR (a.visibility = 'PUBLIC' AND a.status = 'PUBLISHED'))
+                )
+                ELSE is_public OR owner_id = ?
+            END
+            """;
 
     private final JdbcTemplate jdbc;
 
@@ -156,13 +171,15 @@ public class SearchDocumentRepository {
         String sql = "SELECT id, doc_type, target_id, title, alt_titles, body, source_label, "
                 + scoreExpr + " AS score "
                 + "FROM search_documents "
-                + "WHERE (is_public = true OR owner_id = ?) "
+                + "WHERE " + DOCUMENT_ACCESS
                 + (hasType ? "AND doc_type = ? " : "")
                 + "AND " + matchClause + " "
                 + "ORDER BY score DESC, id ASC "
                 + "LIMIT ?";
 
         List<Object> allArgs = new java.util.ArrayList<>(scoreArgs);
+        allArgs.add(viewerId);
+        allArgs.add(viewerId);
         allArgs.add(viewerId);
         if (hasType) allArgs.add(docTypeFilter);
         allArgs.addAll(matchArgs);
@@ -203,7 +220,8 @@ public class SearchDocumentRepository {
                 SELECT id, doc_type, target_id, title, alt_titles, body, source_label,
                        1.0 - (embedding <=> ?::vector) AS score
                   FROM search_documents
-                 WHERE (is_public = true OR owner_id = ?)
+                 WHERE
+                """ + DOCUMENT_ACCESS + """
                    AND embedding IS NOT NULL
                    AND embedding_model = ?
                 """ + typeClause + """
@@ -211,8 +229,8 @@ public class SearchDocumentRepository {
                  LIMIT ?
                 """;
         Object[] args = (docTypeFilter == null || docTypeFilter.isBlank())
-                ? new Object[]{vectorLiteral, viewerId, embeddingModel, vectorLiteral, limit}
-                : new Object[]{vectorLiteral, viewerId, embeddingModel, docTypeFilter, vectorLiteral, limit};
+                ? new Object[]{vectorLiteral, viewerId, viewerId, viewerId, embeddingModel, vectorLiteral, limit}
+                : new Object[]{vectorLiteral, viewerId, viewerId, viewerId, embeddingModel, docTypeFilter, vectorLiteral, limit};
         return jdbc.query(sql, (rs, i) -> new Candidate(
                 rs.getLong("id"),
                 rs.getString("doc_type"),

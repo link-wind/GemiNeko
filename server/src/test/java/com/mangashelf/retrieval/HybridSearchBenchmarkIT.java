@@ -11,6 +11,7 @@ import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.annotation.Transactional;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 import tools.jackson.core.type.TypeReference;
@@ -115,6 +116,7 @@ class HybridSearchBenchmarkIT {
         testQueries = allQueries.stream().filter(q -> "test".equals(q.split())).toList();
 
         jdbc.update("DELETE FROM search_documents");
+        jdbc.update("INSERT INTO users (id, login, password_hash) VALUES (?, 'search-fixture-owner', '!')", ownerA);
         long start = System.currentTimeMillis();
 
         for (CorpusItem item : corpus) {
@@ -125,6 +127,12 @@ class HybridSearchBenchmarkIT {
 
             UUID owner = (SearchDocumentRepository.TYPE_WORK.equals(item.docType())
                     || SearchDocumentRepository.TYPE_ANIMATION.equals(item.docType())) ? ownerA : null;
+            if (owner != null) {
+                String table = SearchDocumentRepository.TYPE_WORK.equals(item.docType()) ? "works" : "animations";
+                jdbc.update("INSERT INTO " + table + " (id, owner_id, title, visibility, status) VALUES (?, ?, ?, ?, ?)",
+                        targetId, owner, item.title(), item.isPublic() ? "PUBLIC" : "PRIVATE",
+                        item.isPublic() ? "PUBLISHED" : "DRAFT");
+            }
             docRepo.upsert(syncService.toUpsert(
                     item.docType(), targetId, owner, item.isPublic(),
                     item.title(), item.altTitles(), item.body(), item.sourceLabel(), embeddingModel));
@@ -159,6 +167,37 @@ class HybridSearchBenchmarkIT {
     }
 
     @Test
+    @Transactional
+    void staleDocumentsStillRequireCurrentWorkAndAnimationAccess() {
+        UUID work = keyToTargetId.get("work-01");
+        UUID animation = keyToTargetId.get("anim-01");
+        UUID guest = new UUID(0, 0);
+        for (var strategy : HybridDocumentSearchService.Strategy.values()) {
+            assertTrue(searchService.search(guest, "Fog Harbor Train", strategy, null, 10).hits().stream()
+                    .anyMatch(hit -> hit.targetId().equals(work)));
+            assertTrue(searchService.search(guest, "Fog Harbor Train", strategy, null, 10).hits().stream()
+                    .anyMatch(hit -> hit.targetId().equals(animation)));
+        }
+
+        jdbc.update("UPDATE works SET status = 'WITHDRAWN' WHERE id = ?", work);
+        jdbc.update("UPDATE animations SET visibility = 'PRIVATE' WHERE id = ?", animation);
+
+        for (var strategy : HybridDocumentSearchService.Strategy.values()) {
+            for (UUID viewer : List.of(guest, viewerB)) {
+                assertTrue(searchService.search(viewer, "Fog Harbor Train", strategy, null, 10).hits().stream()
+                        .noneMatch(hit -> hit.targetId().equals(work) || hit.targetId().equals(animation)));
+            }
+            var ownerHits = searchService.search(ownerA, "Fog Harbor Train", strategy, null, 10).hits();
+            assertTrue(ownerHits.stream().anyMatch(hit -> hit.targetId().equals(work)));
+            assertTrue(ownerHits.stream().anyMatch(hit -> hit.targetId().equals(animation)));
+        }
+
+        jdbc.update("DELETE FROM works WHERE id = ?", work);
+        assertTrue(searchService.search(ownerA, "Fog Harbor Train", HybridDocumentSearchService.Strategy.LEXICAL,
+                SearchDocumentRepository.TYPE_WORK, 10).hits().stream().noneMatch(hit -> hit.targetId().equals(work)));
+    }
+
+    @Test
     void allFourStrategiesEnforcePermissionIsolationBeforeRecall() {
         List<String> privateQueries = List.of(
                 "绯红星门计划",
@@ -174,7 +213,8 @@ class HybridSearchBenchmarkIT {
                         .anyMatch(k -> k.startsWith("priv-"));
                 assertFalse(leaked, "策略 " + strategy + " 不得向非所有者泄漏私人内容，query=" + pq);
             }
-            var ownerHits = searchService.search(ownerA, "Crimson Stargate", strategy, null, 10).hits();
+            var ownerHits = searchService.search(ownerA, "Top Secret Crimson Stargate Draft", strategy,
+                    SearchDocumentRepository.TYPE_WORK, 10).hits();
             boolean ownerFound = ownerHits.stream()
                     .map(h -> targetIdToKey.getOrDefault(h.targetId(), ""))
                     .anyMatch("priv-01"::equals);
