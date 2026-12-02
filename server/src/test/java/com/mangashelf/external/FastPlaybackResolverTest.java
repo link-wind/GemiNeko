@@ -6,12 +6,16 @@ import org.junit.jupiter.api.Test;
 import java.net.InetSocketAddress;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** API 层直链识别、MacCMS player_aaaa 同步秒解与签名缓存新鲜窗口单测。 */
@@ -63,6 +67,31 @@ class FastPlaybackResolverTest {
             assertEquals("mp4", resolved.get().playKind());
             assertEquals(finalCdn, resolved.get().playUrl());
         } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void stalledResponseBodyCannotExceedTheSharedBudget() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        CountDownLatch release = new CountDownLatch(1);
+        server.createContext("/slow", exchange -> {
+            try (exchange) {
+                exchange.sendResponseHeaders(200, 100);
+                exchange.getResponseBody().write(65);
+                exchange.getResponseBody().flush();
+                release.await(12, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        server.start();
+        try {
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/slow";
+            assertTimeout(Duration.ofSeconds(9),
+                    () -> assertTrue(FastPlaybackResolver.tryResolveMacCms(url, null, null).isEmpty()));
+        } finally {
+            release.countDown();
             server.stop(0);
         }
     }

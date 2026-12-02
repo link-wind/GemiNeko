@@ -11,10 +11,14 @@ import java.net.URLDecoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -29,6 +33,7 @@ final class FastPlaybackResolver {
 
     private static final Logger log = LoggerFactory.getLogger(FastPlaybackResolver.class);
     private static final Duration FAST_TIMEOUT = Duration.ofSeconds(6);
+    private static final Duration RETRY_DELAY = Duration.ofMillis(250);
     private static final String DEFAULT_UA =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
 
@@ -91,7 +96,8 @@ final class FastPlaybackResolver {
         if (direct != null) {
             return Optional.of(new ResolvedMedia(episodeUrl.trim(), direct));
         }
-        String html = fetchPageHtml(episodeUrl, referer, cookie);
+        long deadline = System.nanoTime() + FAST_TIMEOUT.toNanos();
+        String html = fetchPageHtml(episodeUrl, referer, cookie, deadline);
         if (html == null) return Optional.empty();
 
         String decoded = extractMacCmsPlayerUrl(html);
@@ -100,12 +106,12 @@ final class FastPlaybackResolver {
             return Optional.empty();
         }
 
-        String finalUrl = probeSingleRedirect(decoded);
+        String finalUrl = probeSingleRedirect(decoded, deadline);
         String finalKind = directVideoKind(finalUrl);
         return Optional.of(new ResolvedMedia(finalUrl, finalKind != null ? finalKind : kind));
     }
 
-    private static String fetchPageHtml(String url, String referer, String cookie) {
+    private static String fetchPageHtml(String url, String referer, String cookie, long deadline) {
         URI uri;
         try {
             uri = URI.create(url);
@@ -113,28 +119,26 @@ final class FastPlaybackResolver {
             return null;
         }
         var builder = HttpRequest.newBuilder(uri)
-                .timeout(FAST_TIMEOUT)
                 .header("User-Agent", DEFAULT_UA)
                 .GET();
         if (referer != null && !referer.isBlank()) builder.header("Referer", referer);
         if (cookie != null && !cookie.isBlank()) builder.header("Cookie", cookie);
-        HttpRequest req = builder.build();
-
         for (int attempt = 1; attempt <= 2; attempt++) {
             try {
-                HttpResponse<String> resp = PAGE_CLIENT.send(req, HttpResponse.BodyHandlers.ofString());
+                HttpResponse<String> resp = sendWithinBudget(
+                        PAGE_CLIENT, builder, HttpResponse.BodyHandlers.ofString(), deadline);
                 if (resp.statusCode() != 200) return null;
                 return resp.body();
             } catch (IOException e) {
-                if (attempt < 2) {
-                    try {
-                        Thread.sleep(250L);
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                        return null;
-                    }
-                } else {
-                    log.debug("fast resolve page fetch failed for {}: {}", url, e.getMessage());
+                if (attempt == 2 || deadline - System.nanoTime() <= RETRY_DELAY.toNanos()) {
+                    log.debug("fast resolve page fetch failed: {}", e.getClass().getSimpleName());
+                    return null;
+                }
+                try {
+                    Thread.sleep(RETRY_DELAY);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return null;
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -145,15 +149,14 @@ final class FastPlaybackResolver {
     }
 
     /** 发一次不跟随重定向的 HEAD 请求，若 301/302 Location 仍是视频地址则返回该直链。 */
-    private static String probeSingleRedirect(String url) {
+    private static String probeSingleRedirect(String url, long deadline) {
         try {
             URI base = URI.create(url);
-            HttpRequest req = HttpRequest.newBuilder(base)
-                    .timeout(FAST_TIMEOUT)
+            var request = HttpRequest.newBuilder(base)
                     .header("User-Agent", DEFAULT_UA)
-                    .method("HEAD", HttpRequest.BodyPublishers.noBody())
-                    .build();
-            HttpResponse<Void> resp = NO_REDIRECT_CLIENT.send(req, HttpResponse.BodyHandlers.discarding());
+                    .method("HEAD", HttpRequest.BodyPublishers.noBody());
+            HttpResponse<Void> resp = sendWithinBudget(
+                    NO_REDIRECT_CLIENT, request, HttpResponse.BodyHandlers.discarding(), deadline);
             int code = resp.statusCode();
             if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                 String loc = resp.headers().firstValue("Location").orElse("");
@@ -166,9 +169,33 @@ final class FastPlaybackResolver {
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-        } catch (Exception ignored) {
+        } catch (IOException | IllegalArgumentException ignored) {
             // HEAD 探测失败时回退使用解码出的原直链
         }
         return url;
+    }
+
+    private static <T> HttpResponse<T> sendWithinBudget(HttpClient client, HttpRequest.Builder request,
+                                                       HttpResponse.BodyHandler<T> body, long deadline)
+            throws IOException, InterruptedException {
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) {
+            throw new HttpTimeoutException("同步播放快解已超时");
+        }
+        var response = client.sendAsync(request.timeout(Duration.ofNanos(remaining)).build(), body);
+        try {
+            return response.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException e) {
+            response.cancel(true);
+            throw new HttpTimeoutException("同步播放快解已超时");
+        } catch (InterruptedException e) {
+            response.cancel(true);
+            throw e;
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof IOException io) {
+                throw io;
+            }
+            throw new IOException("播放快解请求失败", e.getCause());
+        }
     }
 }
