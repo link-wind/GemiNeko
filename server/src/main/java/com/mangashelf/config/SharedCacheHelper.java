@@ -23,6 +23,18 @@ public class SharedCacheHelper {
             "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
             Long.class);
 
+    public enum LockStatus { ACQUIRED, HELD_BY_OTHER, DEGRADED }
+
+    public record LockAttempt(LockStatus status, String token) {
+        public boolean acquired() {
+            return status == LockStatus.ACQUIRED;
+        }
+
+        public boolean heldByOther() {
+            return status == LockStatus.HELD_BY_OTHER;
+        }
+    }
+
     private final StringRedisTemplate redis;
     private final Counter failures;
 
@@ -74,14 +86,28 @@ public class SharedCacheHelper {
      * SETNX 短锁：抢到返回锁标记（释放时传入）；未抢到返回 empty。TTL 防持有者崩溃。
      */
     public Optional<String> tryLock(String key, Duration ttl) {
+        return Optional.ofNullable(tryLockWithStatus(key, ttl).token());
+    }
+
+    public LockAttempt tryLockWithStatus(String key, Duration ttl) {
+        if (redis == null) {
+            degrade("lock " + key + " (redis unavailable)", null);
+            return new LockAttempt(LockStatus.DEGRADED, null);
+        }
         try {
-            String token = java.util.UUID.randomUUID().toString();
+            String token = UUID.randomUUID().toString();
             Boolean ok = redis.opsForValue().setIfAbsent(key, token, ttl);
-            return Boolean.TRUE.equals(ok) ? Optional.of(token) : Optional.empty();
+            if (Boolean.TRUE.equals(ok)) {
+                return new LockAttempt(LockStatus.ACQUIRED, token);
+            }
+            if (Boolean.FALSE.equals(ok)) {
+                return new LockAttempt(LockStatus.HELD_BY_OTHER, null);
+            }
+            degrade("lock " + key + " (null response)", null);
         } catch (Exception e) {
             degrade("lock " + key, e);
-            return Optional.empty();
         }
+        return new LockAttempt(LockStatus.DEGRADED, null);
     }
 
     public void unlock(String key, String token) {
@@ -141,6 +167,6 @@ public class SharedCacheHelper {
 
     private void degrade(String op, Exception e) {
         if (failures != null) failures.increment();
-        log.warn("redis degraded ({}): {}", op, e.getMessage());
+        log.warn("redis degraded ({}): {}", op, e == null ? "unavailable" : e.getMessage());
     }
 }

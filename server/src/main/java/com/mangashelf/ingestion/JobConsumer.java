@@ -40,12 +40,14 @@ public class JobConsumer {
         consume(message, channel);
     }
 
-    @RabbitListener(queues = RabbitTopologyConfig.QUEUE_CONTENT_PROCESS, ackMode = "MANUAL")
+    @RabbitListener(queues = RabbitTopologyConfig.QUEUE_CONTENT_PROCESS, ackMode = "MANUAL",
+            concurrency = "${mangashelf.jobs.process-concurrency:1}")
     public void onContentProcessMessage(Message message, Channel channel) throws IOException {
         consume(message, channel);
     }
 
-    @RabbitListener(queues = RabbitTopologyConfig.QUEUE_CONTENT_INDEX, ackMode = "MANUAL")
+    @RabbitListener(queues = RabbitTopologyConfig.QUEUE_CONTENT_INDEX, ackMode = "MANUAL",
+            concurrency = "${mangashelf.jobs.index-concurrency:1}")
     public void onContentIndexMessage(Message message, Channel channel) throws IOException {
         consume(message, channel);
     }

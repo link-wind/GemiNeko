@@ -4,10 +4,14 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
+import java.time.Duration;
+import java.util.UUID;
+
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
@@ -18,6 +22,45 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class SharedCacheHelperTest {
+
+    @Test
+    void lockDistinguishesAcquiredContendedAndNullRedisReply() {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class, RETURNS_DEEP_STUBS);
+        var registry = new SimpleMeterRegistry();
+        var helper = new SharedCacheHelper(redis, registry);
+        var ttl = Duration.ofSeconds(90);
+        when(redis.opsForValue().setIfAbsent(eq("lock"), any(String.class), eq(ttl)))
+                .thenReturn(true, false, null, true, false);
+
+        var acquired = helper.tryLockWithStatus("lock", ttl);
+        assertEquals(SharedCacheHelper.LockStatus.ACQUIRED, acquired.status());
+        UUID.fromString(acquired.token());
+        verify(redis.opsForValue()).setIfAbsent("lock", acquired.token(), ttl);
+        assertEquals(new SharedCacheHelper.LockAttempt(SharedCacheHelper.LockStatus.HELD_BY_OTHER, null),
+                helper.tryLockWithStatus("lock", ttl));
+        assertEquals(0.0, registry.counter("mangashelf.redis.failures").count(), "正常锁竞争不应计入失败指标");
+        assertEquals(new SharedCacheHelper.LockAttempt(SharedCacheHelper.LockStatus.DEGRADED, null),
+                helper.tryLockWithStatus("lock", ttl));
+        assertEquals(1.0, registry.counter("mangashelf.redis.failures").count(), "null 响应降级应计入失败指标");
+        assertTrue(helper.tryLock("lock", ttl).isPresent());
+        assertTrue(helper.tryLock("lock", ttl).isEmpty());
+    }
+
+    @Test
+    void lockDegradesOnExceptionOrMissingRedis() {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class, RETURNS_DEEP_STUBS);
+        var registry = new SimpleMeterRegistry();
+        var helper = new SharedCacheHelper(redis, registry);
+        var ttl = Duration.ofSeconds(90);
+        when(redis.opsForValue().setIfAbsent(eq("lock"), any(String.class), eq(ttl)))
+                .thenThrow(new IllegalStateException("redis down"));
+
+        var degraded = new SharedCacheHelper.LockAttempt(SharedCacheHelper.LockStatus.DEGRADED, null);
+        assertEquals(degraded, helper.tryLockWithStatus("lock", ttl));
+        assertEquals(1.0, registry.counter("mangashelf.redis.failures").count());
+        assertEquals(degraded, new SharedCacheHelper(null, registry).tryLockWithStatus("lock", ttl));
+        assertEquals(2.0, registry.counter("mangashelf.redis.failures").count());
+    }
 
     @Test
     void unlockUsesAtomicCasLuaScriptWithKeyAndToken() {

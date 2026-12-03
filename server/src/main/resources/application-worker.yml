@@ -2,3 +2,9 @@
 spring:
   flyway:
     enabled: false
+  datasource:
+    hikari:
+      pool-name: mangashelf-worker
+      maximum-pool-size: ${MANGASHELF_WORKER_DB_POOL_MAX:8}
+      minimum-idle: ${MANGASHELF_WORKER_DB_POOL_MIN_IDLE:2}
+      connection-timeout: ${MANGASHELF_WORKER_DB_CONN_TIMEOUT_MS:10000}

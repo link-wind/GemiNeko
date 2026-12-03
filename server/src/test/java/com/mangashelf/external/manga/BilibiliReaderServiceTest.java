@@ -1,8 +1,14 @@
 package com.mangashelf.external.manga;
 
 import com.mangashelf.config.ApiException;
+import com.mangashelf.config.SharedCacheHelper;
+import com.mangashelf.config.SharedCacheHelper.LockAttempt;
+import com.mangashelf.config.SharedCacheHelper.LockStatus;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.beans.factory.ObjectProvider;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -22,6 +28,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 class BilibiliReaderServiceTest {
 
@@ -132,12 +139,39 @@ class BilibiliReaderServiceTest {
         assertTrue(BilibiliHttpClient.isAllowedImageUrl(URI.create("https://manga.hdslb.com/image")));
     }
 
+    @ParameterizedTest
+    @EnumSource(LockStatus.class)
+    void scheduledPruneChecksSharedLockBeforeDeletingExpiredFiles(LockStatus status) throws Exception {
+        var shared = mock(SharedCacheHelper.class);
+        String key = "ms:v1:lock:sched:bilibili-prune";
+        when(shared.tryLockWithStatus(key, Duration.ofSeconds(50)))
+                .thenReturn(new LockAttempt(status, status == LockStatus.ACQUIRED ? "token" : null));
+        var reader = reader(new SampleClient(), shared);
+        verifyNoInteractions(shared);
+        Path expired = Files.writeString(root.resolve("metadata/detail-expired.json"), "{}");
+        Files.setLastModifiedTime(expired, FileTime.fromMillis(0));
+
+        reader.scheduledPrune();
+
+        assertEquals(status == LockStatus.HELD_BY_OTHER, Files.exists(expired));
+        if (status == LockStatus.ACQUIRED) {
+            verify(shared).unlock(key, "token");
+        } else {
+            verify(shared, never()).unlock(anyString(), anyString());
+        }
+    }
+
     private BilibiliReaderService reader(SampleClient client) throws Exception {
+        return reader(client, null);
+    }
+
+    private BilibiliReaderService reader(SampleClient client, SharedCacheHelper shared) throws Exception {
         return new BilibiliReaderService(client, mapper, root, 1800, 600, 604800,
-                BilibiliHttpClient.MAX_IMAGE_BYTES,
-                new org.springframework.beans.factory.ObjectProvider<>() {
-                    public com.mangashelf.config.SharedCacheHelper getIfAvailable() { return null; }
-                    public com.mangashelf.config.SharedCacheHelper getObject() { return null; }
+                BilibiliHttpClient.MAX_IMAGE_BYTES, new ObjectProvider<SharedCacheHelper>() {
+                    @Override
+                    public SharedCacheHelper getIfAvailable() {
+                        return shared;
+                    }
                 });
     }
 

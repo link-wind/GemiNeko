@@ -10,6 +10,18 @@ spring:
     username: ${MANGASHELF_DB_USER:mangashelf}
     password: ${MANGASHELF_DB_PASSWORD:mangashelf}
 
+    hikari:
+      pool-name: mangashelf-default
+      maximum-pool-size: ${MANGASHELF_DB_POOL_MAX:12}
+      minimum-idle: ${MANGASHELF_DB_POOL_MIN_IDLE:2}
+      connection-timeout: ${MANGASHELF_DB_CONN_TIMEOUT_MS:5000}
+      idle-timeout: 300000
+      max-lifetime: 1800000
+
+  threads:
+    virtual:
+      enabled: ${MANGASHELF_VIRTUAL_THREADS_ENABLED:false}
+
   flyway:
     enabled: ${MANGASHELF_DB_MIGRATE:true}
 
@@ -75,6 +87,9 @@ mangashelf:
     connect-timeout-ms: 500
 
   jobs:
+    resolve-concurrency: ${MANGASHELF_JOBS_RESOLVE_CONCURRENCY:2}
+    process-concurrency: ${MANGASHELF_JOBS_PROCESS_CONCURRENCY:1}
+    index-concurrency: ${MANGASHELF_JOBS_INDEX_CONCURRENCY:1}
     lease-seconds: ${MANGASHELF_JOB_LEASE_SECONDS:120}
     heartbeat-seconds: 30
     dispatch-interval-ms: 200

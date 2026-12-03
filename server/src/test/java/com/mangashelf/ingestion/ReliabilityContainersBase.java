@@ -6,9 +6,12 @@ import com.mangashelf.storage.AssetRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.TaskScheduler;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.rabbitmq.RabbitMQContainer;
 import org.testcontainers.utility.DockerImageName;
@@ -18,18 +21,20 @@ import java.util.UUID;
 
 /**
  * 真实 PostgreSQL（pgvector:pg18）+ RabbitMQ（4-management）容器集成测试基类。
- * 复用本地 compose 同款镜像；关闭后台自动调度与自动消费，使故障注入点完全确定性可控。
+ * 复用本地 compose 同款镜像，手动控制消费和故障注入。
+ * 每个测试类关闭自己的上下文，避免 Spring Test 恢复缓存上下文时重新启动监听容器。
  */
 @SpringBootTest(properties = {
         "spring.flyway.enabled=true",
         "mangashelf.embedding.enabled=false",
         "mangashelf.bangumi.enabled=false",
         "mangashelf.redis.enabled=false",
-        "mangashelf.jobs.dispatch-interval-ms=600000",
-        "mangashelf.jobs.recovery-interval-ms=600000",
         "spring.rabbitmq.listener.simple.auto-startup=false"
 })
 @ActiveProfiles("worker")
+// 测试显式触发派发，防止首次定时扫描在测试清理数据前抢跑。
+@MockitoBean(types = TaskScheduler.class)
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 abstract class ReliabilityContainersBase {
 
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer(

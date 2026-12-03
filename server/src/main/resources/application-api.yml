@@ -1,0 +1,7 @@
+spring:
+  datasource:
+    hikari:
+      pool-name: mangashelf-api
+      maximum-pool-size: ${MANGASHELF_API_DB_POOL_MAX:16}
+      minimum-idle: ${MANGASHELF_API_DB_POOL_MIN_IDLE:4}
+      connection-timeout: ${MANGASHELF_API_DB_CONN_TIMEOUT_MS:3000}

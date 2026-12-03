@@ -47,7 +47,7 @@ public class BilibiliReaderService {
     private final com.mangashelf.config.SharedCacheHelper shared;
     private final Object[] locks = new Object[64];
     private final Semaphore downloads = new Semaphore(4, true);
-    private final Object maintenance = new Object();
+    private final java.util.concurrent.locks.ReentrantLock maintenanceLock = new java.util.concurrent.locks.ReentrantLock();
 
     public record ImagePage(String path, int width, int height) {}
     public record StoredDetail(long expiresAt, MangaSource.Detail detail) {}
@@ -162,7 +162,8 @@ public class BilibiliReaderService {
         Path file = pagesRoot.resolve(key + ".image");
         synchronized (lock("page|" + key)) {
             try {
-                synchronized (maintenance) {
+                maintenanceLock.lock();
+                try {
                     if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
                             && Files.getLastModifiedTime(file).toMillis() + imageTtlMillis > now()) {
                         byte[] bytes = readImage(file);
@@ -175,6 +176,8 @@ public class BilibiliReaderService {
                             log.warn("清理损坏的哔哩页图缓存 {}", key);
                         }
                     }
+                } finally {
+                    maintenanceLock.unlock();
                 }
                 if (!downloads.tryAcquire(10, TimeUnit.SECONDS)) {
                     throw new ApiException(503, "BILIBILI_DOWNLOAD_BUSY", "页图加载繁忙，请稍后重试");
@@ -186,9 +189,12 @@ public class BilibiliReaderService {
                     downloads.release();
                 }
                 String contentType = validateImage(bytes, image.width(), image.height());
-                synchronized (maintenance) {
+                maintenanceLock.lock();
+                try {
                     writeBytes(file, bytes);
-                    prune();
+                    pruneLocked(0L);
+                } finally {
+                    maintenanceLock.unlock();
                 }
                 return new PageImage(bytes, contentType, false);
             } catch (InterruptedException error) {
@@ -357,25 +363,27 @@ public class BilibiliReaderService {
     }
 
     private <T> T read(Path path, Class<T> type) {
-        synchronized (maintenance) {
-            try {
-                if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) return null;
-                if (Files.size(path) > 8 * 1024 * 1024) throw new IOException();
-                return mapper.readValue(path.toFile(), type);
-            } catch (RuntimeException | IOException error) {
-                throw invalidCache();
-            }
+        maintenanceLock.lock();
+        try {
+            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) return null;
+            if (Files.size(path) > 8 * 1024 * 1024) throw new IOException();
+            return mapper.readValue(path.toFile(), type);
+        } catch (RuntimeException | IOException error) {
+            throw invalidCache();
+        } finally {
+            maintenanceLock.unlock();
         }
     }
 
     private void write(Path path, Object value) {
-        synchronized (maintenance) {
-            try {
-                writeBytes(path, mapper.writeValueAsBytes(value));
-                prune();
-            } catch (IOException error) {
-                throw cacheError();
-            }
+        maintenanceLock.lock();
+        try {
+            writeBytes(path, mapper.writeValueAsBytes(value));
+            pruneLocked(0L);
+        } catch (IOException error) {
+            throw cacheError();
+        } finally {
+            maintenanceLock.unlock();
         }
     }
 
@@ -397,39 +405,92 @@ public class BilibiliReaderService {
     }
 
     @Scheduled(fixedDelay = 60000)
-    public void prune() {
-        synchronized (maintenance) {
+    void scheduledPrune() {
+        // 先尝试获取本地维护锁，避免持着 Redis 租约空等本地锁或同进程重入
+        if (!maintenanceLock.tryLock()) {
+            return;
+        }
+        try {
+            String key = "ms:v1:lock:sched:bilibili-prune";
+            var lock = shared == null ? null : shared.tryLockWithStatus(key, Duration.ofSeconds(50));
+            if (lock != null && lock.heldByOther()) {
+                return;
+            }
             try {
-                List<Path> retained = new ArrayList<>();
-                long size = 0;
-                for (Path directory : List.of(metadataRoot, pagesRoot)) {
-                    try (var entries = Files.list(directory)) {
-                        for (Path path : entries.toList()) {
-                            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) continue;
-                            long modified = Files.getLastModifiedTime(path).toMillis();
-                            String name = path.getFileName().toString();
-                            long ttl = directory.equals(pagesRoot) ? imageTtlMillis
-                                    : name.startsWith("detail-") ? detailTtlMillis : indexTtlMillis;
-                            if (name.endsWith(".tmp")) {
-                                if (modified + Duration.ofHours(1).toMillis() < now()) Files.deleteIfExists(path);
-                            } else if (modified + ttl <= now()) {
-                                Files.deleteIfExists(path);
-                            } else {
-                                retained.add(path);
+                // 软截止 40s < 50s Redis 租约，避免持有者超租约继续删除共享目录文件
+                long deadline = (lock != null && lock.acquired())
+                        ? System.nanoTime() + Duration.ofSeconds(40).toNanos() : 0L;
+                pruneLocked(deadline);
+            } finally {
+                if (lock != null && lock.acquired()) {
+                    shared.unlock(key, lock.token());
+                }
+            }
+        } finally {
+            maintenanceLock.unlock();
+        }
+    }
+
+    public void prune() {
+        maintenanceLock.lock();
+        try {
+            pruneLocked(0L);
+        } finally {
+            maintenanceLock.unlock();
+        }
+    }
+
+    private void pruneLocked(long deadlineNanos) {
+        try {
+            List<Path> retained = new ArrayList<>();
+            long size = 0;
+            for (Path directory : List.of(metadataRoot, pagesRoot)) {
+                try (var entries = Files.list(directory)) {
+                    for (Path path : entries.toList()) {
+                        if (deadlineNanos > 0 && System.nanoTime() >= deadlineNanos) {
+                            return;
+                        }
+                        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) continue;
+                        long modified;
+                        try {
+                            modified = Files.getLastModifiedTime(path).toMillis();
+                        } catch (java.nio.file.NoSuchFileException vanished) {
+                            continue;
+                        }
+                        String name = path.getFileName().toString();
+                        long ttl = directory.equals(pagesRoot) ? imageTtlMillis
+                                : name.startsWith("detail-") ? detailTtlMillis : indexTtlMillis;
+                        if (name.endsWith(".tmp")) {
+                            if (modified + Duration.ofHours(1).toMillis() < now()) Files.deleteIfExists(path);
+                        } else if (modified + ttl <= now()) {
+                            Files.deleteIfExists(path);
+                        } else {
+                            try {
                                 size += Files.size(path);
+                                retained.add(path);
+                            } catch (java.nio.file.NoSuchFileException vanished) {
+                                // 并发实例已清理，跳过
                             }
                         }
                     }
                 }
-                retained.sort(Comparator.comparingLong(BilibiliReaderService::modifiedAt));
-                for (Path path : retained) {
-                    if (size <= maxBytes) break;
-                    long bytes = Files.size(path);
-                    if (Files.deleteIfExists(path)) size -= bytes;
-                }
-            } catch (IOException error) {
-                throw cacheError();
             }
+            retained.sort(Comparator.comparingLong(BilibiliReaderService::modifiedAt));
+            for (Path path : retained) {
+                if (size <= maxBytes) break;
+                if (deadlineNanos > 0 && System.nanoTime() >= deadlineNanos) {
+                    return;
+                }
+                long bytes;
+                try {
+                    bytes = Files.size(path);
+                } catch (java.nio.file.NoSuchFileException vanished) {
+                    continue;
+                }
+                if (Files.deleteIfExists(path)) size -= bytes;
+            }
+        } catch (IOException error) {
+            throw cacheError();
         }
     }
 

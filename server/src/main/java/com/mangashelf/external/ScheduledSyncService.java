@@ -1,10 +1,13 @@
 package com.mangashelf.external;
 
 import com.mangashelf.config.MangaShelfProperties;
+import com.mangashelf.config.SharedCacheHelper;
 import com.mangashelf.ingestion.Job;
 import com.mangashelf.ingestion.JobCreationService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -25,13 +28,30 @@ public class ScheduledSyncService {
     private static final Duration CATALOG_INTERVAL = Duration.ofMinutes(30);
     private static final Duration BANGUMI_INTERVAL = Duration.ofHours(6);
 
+    private static final Duration LOCK_TTL = Duration.ofSeconds(90);
+
+    private final SharedCacheHelper shared;
     private final ExternalCatalogRepository catalogItems;
     private final ExternalRepository externals;
     private final JobCreationService jobCreation;
     private final MangaShelfProperties props;
 
+    @Autowired
+    public ScheduledSyncService(ExternalCatalogRepository catalogItems, ExternalRepository externals,
+                                JobCreationService jobCreation, MangaShelfProperties props,
+                                ObjectProvider<SharedCacheHelper> shared) {
+        this(catalogItems, externals, jobCreation, props, shared.getIfAvailable());
+    }
+
     public ScheduledSyncService(ExternalCatalogRepository catalogItems, ExternalRepository externals,
                                 JobCreationService jobCreation, MangaShelfProperties props) {
+        this(catalogItems, externals, jobCreation, props, (SharedCacheHelper) null);
+    }
+
+    private ScheduledSyncService(ExternalCatalogRepository catalogItems, ExternalRepository externals,
+                                 JobCreationService jobCreation, MangaShelfProperties props,
+                                 SharedCacheHelper shared) {
+        this.shared = shared;
         this.catalogItems = catalogItems;
         this.externals = externals;
         this.jobCreation = jobCreation;
@@ -44,6 +64,10 @@ public class ScheduledSyncService {
      */
     @Scheduled(initialDelay = 60_000, fixedDelay = 600_000)
     public void syncCatalogIfStale() {
+        withSyncLock("ms:v1:lock:sched:catalog-sync", this::checkCatalogSync);
+    }
+
+    private void checkCatalogSync() {
         try {
             ExternalSource source = catalogItems.findLatestCatalogSyncSourceId()
                     .flatMap(externals::findSource)
@@ -83,6 +107,10 @@ public class ScheduledSyncService {
     /** 每 10 分钟检查一次：Bangumi 日历超过 6 小时未同步则触发。 */
     @Scheduled(initialDelay = 120_000, fixedDelay = 600_000)
     public void syncBangumiIfStale() {
+        withSyncLock("ms:v1:lock:sched:bangumi-sync", this::checkBangumiSync);
+    }
+
+    private void checkBangumiSync() {
         try {
             var latest = catalogItems.findLatestBangumiSyncJob();
             if (latest.isPresent() && latest.get().createdAt()
@@ -95,6 +123,21 @@ public class ScheduledSyncService {
             log.info("scheduled bangumi sync triggered");
         } catch (Exception e) {
             log.warn("scheduled bangumi sync failed: {}", e.getMessage());
+        }
+    }
+
+    private void withSyncLock(String key, Runnable check) {
+        var lock = shared == null ? null : shared.tryLockWithStatus(key, LOCK_TTL);
+        if (lock != null && lock.heldByOther()) {
+            log.debug("scheduled sync skipped because {} is held by another instance", key);
+            return;
+        }
+        try {
+            check.run();
+        } finally {
+            if (lock != null && lock.acquired()) {
+                shared.unlock(key, lock.token());
+            }
         }
     }
 }
