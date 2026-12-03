@@ -40,7 +40,7 @@ jobs:
           java-version: '25'
           cache: maven
       - name: Run container-backed reliability tests
-        run: ./mvnw -B test -Dtest='OutboxReliabilityIT,WorkerLeaseFencingIT,DomainEventOutboxIT,HotspotCacheBroadcastIT,WorkerMixedWorkloadIsolationIT,VirtualThreadsComparisonIT'
+        run: ./mvnw -B test -Dtest='OutboxReliabilityIT,WorkerLeaseFencingIT,DomainEventOutboxIT,HotspotCacheBroadcastIT,WorkerMixedWorkloadIsolationIT,VirtualThreadsComparisonIT,NotificationEventOutboxIT'
 
   python-tests:
     name: Python Processing Tests

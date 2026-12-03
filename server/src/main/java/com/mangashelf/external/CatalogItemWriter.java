@@ -1,8 +1,12 @@
 package com.mangashelf.external;
 
 import com.mangashelf.catalog.CatalogService;
+import com.mangashelf.ingestion.DomainEventMessage;
+import com.mangashelf.ingestion.DomainEventPublisher;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -11,6 +15,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
  * 资源站条目落目录层的共用写入（M8 同步 / M9 反查共用）。
@@ -25,13 +30,24 @@ public class CatalogItemWriter {
     private final CatalogService catalogService;
     private final ObjectMapper objectMapper;
 
+    private final DomainEventPublisher domainEvents;
+    private final TransactionTemplate tx;
+
     @Autowired
     public CatalogItemWriter(ExternalCatalogRepository catalogItems, ExternalRepository externals,
-                             CatalogService catalogService, ObjectMapper objectMapper) {
+                             CatalogService catalogService, ObjectMapper objectMapper,
+                             @Nullable DomainEventPublisher domainEvents, @Nullable TransactionTemplate tx) {
         this.catalogItems = catalogItems;
         this.externals = externals;
         this.catalogService = catalogService;
         this.objectMapper = objectMapper;
+        this.domainEvents = domainEvents;
+        this.tx = tx;
+    }
+
+    public CatalogItemWriter(ExternalCatalogRepository catalogItems, ExternalRepository externals,
+                             CatalogService catalogService, ObjectMapper objectMapper) {
+        this(catalogItems, externals, catalogService, objectMapper, null, null);
     }
 
     CatalogItemWriter(ExternalCatalogRepository catalogItems, ObjectMapper objectMapper) {
@@ -65,11 +81,22 @@ public class CatalogItemWriter {
                 v.path("vod_area").asText(""), categoryId, name, tags);
         Double sourceScore = CatalogRanking.parseVodScore(v);
         int sourceHits = CatalogRanking.parseVodHits(v);
-        var upserted = catalogItems.upsert(sourceId, v.path("vod_id").asLong(), name,
-                v.path("vod_pic").asText(""), remarks,
-                categoryId, v.path("type_name").asText(""),
-                playFrom, groupsJson, episodeCount, parseTime(v.path("vod_time").asText("")),
-                tags, releaseYear, region.region(), region.confidence(), sourceScore, sourceHits);
+        int totalEpisodes = episodeCount;
+        Supplier<ExternalCatalogRepository.UpsertedItem> write = () -> {
+            var item = catalogItems.upsert(sourceId, v.path("vod_id").asLong(), name,
+                    v.path("vod_pic").asText(""), remarks,
+                    categoryId, v.path("type_name").asText(""),
+                    playFrom, groupsJson, totalEpisodes, parseTime(v.path("vod_time").asText("")),
+                    tags, releaseYear, region.region(), region.confidence(), sourceScore, sourceHits);
+            if (domainEvents != null && item != null && item.prevEpisodeCount() != null
+                    && item.episodeCount() > item.prevEpisodeCount() && item.hasWatchingFavorites()) {
+                domainEvents.publish("external.anime_catalog.episodes_updated",
+                        DomainEventMessage.AGGREGATE_ANIME_CATALOG, item.id(),
+                        DomainEventMessage.ACTION_UPSERT, null, item.episodeCount());
+            }
+            return item;
+        };
+        var upserted = tx == null ? write.get() : tx.execute(status -> write.get());
         if (externals != null && upserted != null) {
             syncExistingEpisodesIfNeeded(sourceId, upserted, groupsJson, remarks);
         }

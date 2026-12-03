@@ -29,6 +29,7 @@ public class RabbitTopologyConfig {
     public static final String QUEUE_CONTENT_PROCESS = "content.process";
     public static final String QUEUE_CONTENT_RESOLVE = "content.resolve";
     public static final String QUEUE_CONTENT_INDEX = "content.index";
+    public static final String QUEUE_DOMAIN_NOTIFICATIONS = "domain.notifications";
     public static final String QUEUE_DOMAIN_SEARCH_SYNC = "domain.search.sync";
     public static final String QUEUE_CONTENT_DLQ = "content.dlq";
 
@@ -117,6 +118,35 @@ public class RabbitTopologyConfig {
     @Bean
     public Binding domainSearchSyncExternalBinding(TopicExchange domainEventsExchange, Queue domainSearchSyncQueue) {
         return BindingBuilder.bind(domainSearchSyncQueue).to(domainEventsExchange).with("external.#");
+    }
+
+    @Bean
+    public Queue domainNotificationsQueue() {
+        return QueueBuilder.durable(QUEUE_DOMAIN_NOTIFICATIONS)
+                .deadLetterExchange(JOBS_DLX)
+                .deadLetterRoutingKey(QUEUE_CONTENT_DLQ)
+                .build();
+    }
+
+    @Bean
+    public Binding domainNotificationsEpisodesUpdatedBinding(
+            TopicExchange domainEventsExchange, Queue domainNotificationsQueue) {
+        return BindingBuilder.bind(domainNotificationsQueue).to(domainEventsExchange)
+                .with("external.anime_catalog.episodes_updated");
+    }
+
+    @Bean
+    public Binding domainNotificationsChapterPublishedBinding(
+            TopicExchange domainEventsExchange, Queue domainNotificationsQueue) {
+        return BindingBuilder.bind(domainNotificationsQueue).to(domainEventsExchange)
+                .with("catalog.chapter.published");
+    }
+
+    @Bean
+    public Binding domainNotificationsWorkPublishedBinding(
+            TopicExchange domainEventsExchange, Queue domainNotificationsQueue) {
+        return BindingBuilder.bind(domainNotificationsQueue).to(domainEventsExchange)
+                .with("catalog.work.published");
     }
 
     @Bean

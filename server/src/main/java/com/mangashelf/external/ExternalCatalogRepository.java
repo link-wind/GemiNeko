@@ -22,9 +22,14 @@ public class ExternalCatalogRepository {
         this.jdbc = jdbc;
     }
 
-    public record UpsertedItem(UUID id, UUID workId) {}
+    public record UpsertedItem(UUID id, UUID workId, Integer prevEpisodeCount,
+                               int episodeCount, boolean hasWatchingFavorites) {
+        public UpsertedItem(UUID id, UUID workId) {
+            this(id, workId, null, 0, false);
+        }
+    }
 
-    /** 单条 upsert（playGroups 为线路组原文 JSON 数组字符串），返回条目 ID 与已物化作品 ID。 */
+    /** 单条 upsert（playGroups 为线路组原文 JSON 数组字符串），返回条目 ID、已物化作品 ID 与集数变化信息。 */
     public UpsertedItem upsert(UUID sourceId, long vodId, String name, String coverUrl, String remarks,
                                int categoryId, String categoryName, String playFrom, String playGroups,
                                int episodeCount, Instant resourceUpdatedAt) {
@@ -54,6 +59,7 @@ public class ExternalCatalogRepository {
         String normRegion = CatalogRanking.normalizeRegionValue(region);
         int regionRank = CatalogRanking.regionRank(normRegion);
         int safeConf = CatalogRanking.REGION_UNKNOWN.equals(normRegion) ? 0 : Math.max(0, regionConfidence);
+        // 利用 PostgreSQL 18 原生 RETURNING OLD/NEW 精确取得并发冲突前后集数，同时按权限校验在追订阅
         return jdbc.queryForObject("""
                 INSERT INTO external_catalog_items
                     (id, source_id, vod_id, name, cover_url, remarks, category_id, category_name,
@@ -78,11 +84,26 @@ public class ExternalCatalogRepository {
                     source_score = COALESCE(EXCLUDED.source_score, external_catalog_items.source_score),
                     source_hits = GREATEST(external_catalog_items.source_hits, EXCLUDED.source_hits),
                     synced_at = now()
-                RETURNING id, work_id
+                RETURNING NEW.id AS id, NEW.work_id AS work_id,
+                    OLD.episode_count AS prev_episode_count,
+                    NEW.episode_count AS episode_count,
+                    (EXISTS (
+                        SELECT 1 FROM favorites f
+                         WHERE f.status = 'WATCHING' AND f.catalog_item_id = NEW.id
+                    ) OR (NEW.work_id IS NOT NULL AND EXISTS (
+                        SELECT 1 FROM favorites f
+                          JOIN works w ON w.id = f.work_id
+                         WHERE f.status = 'WATCHING'
+                           AND f.work_id = NEW.work_id
+                           AND ((w.visibility = 'PUBLIC' AND w.status = 'PUBLISHED') OR f.user_id = w.owner_id)
+                    ))) AS has_watching_favorites
                 """,
                 (rs, i) -> new UpsertedItem(
                         rs.getObject("id", UUID.class),
-                        rs.getObject("work_id", UUID.class)),
+                        rs.getObject("work_id", UUID.class),
+                        rs.getObject("prev_episode_count", Integer.class),
+                        rs.getInt("episode_count"),
+                        rs.getBoolean("has_watching_favorites")),
                 UUID.randomUUID(), sourceId, vodId, name, coverUrl, remarks, categoryId,
                 categoryName, playFrom, playGroups, episodeCount, JdbcTime.t(resourceUpdatedAt),
                 cleanTags.toArray(new String[0]), releaseYear,

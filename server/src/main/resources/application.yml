@@ -97,6 +97,7 @@ mangashelf:
     max-dispatch-attempts: 5
 
   events:
+    notifications-enabled: ${MANGASHELF_EVENTS_NOTIFICATIONS_ENABLED:true}
     search-sync-enabled: ${MANGASHELF_EVENTS_SEARCH_SYNC_ENABLED:true}
 
   resilience:

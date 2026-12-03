@@ -319,6 +319,9 @@ public class CatalogService {
             }
             catalog.markRevisionStatus(revisionId, ChapterRevision.STATUS_PUBLISHED, null, null);
             catalog.switchCurrentRevision(revision.chapterId(), revisionId);
+            Chapter chapter = catalog.findChapter(revision.chapterId()).orElseThrow();
+            domainEvents.publish("catalog.chapter.published", DomainEventMessage.AGGREGATE_WORK,
+                    chapter.workId(), DomainEventMessage.ACTION_UPSERT, chapter.id(), null);
             log.info("revision {} published for chapter {}", revisionId, revision.chapterId());
             return catalog.findRevision(revisionId).orElseThrow();
         });

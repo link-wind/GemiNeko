@@ -4,17 +4,21 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.AuthenticationTrustResolverImpl;
 import org.springframework.security.authentication.ProviderManager;
 import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
+import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 
 import java.util.UUID;
 
@@ -42,6 +46,8 @@ public class SecurityConfig {
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http, TokenService tokenService) throws Exception {
+        var notifications = PathPatternRequestMatcher.withDefaults().matcher("/api/v1/me/notifications/**");
+        var trustResolver = new AuthenticationTrustResolverImpl();
         http
                 .csrf(csrf -> csrf
                         // Cookie 仓库 + 纯 AttributeHandler：Cookie 存原始令牌，SPA 回传 X-XSRF-TOKEN 头。
@@ -100,6 +106,15 @@ public class SecurityConfig {
                                 "/api/v1/external-episodes/*/resolve",
                                 "/api/v1/catalog-items/*/extra-lines")
                         .permitAll()
+                        // 个人站内通知收件箱仅面向交互式浏览器会话，禁止外部受限 Bearer API Token 访问（DESIGN 17.1）
+                        .requestMatchers("/api/v1/me/notifications", "/api/v1/me/notifications/**")
+                        .access((authentication, context) -> {
+                            var currentAuth = authentication.get();
+                            if (currentAuth == null || !trustResolver.isAuthenticated(currentAuth)) {
+                                return new AuthorizationDecision(false);
+                            }
+                            return new AuthorizationDecision(!(currentAuth instanceof TokenAuthentication));
+                        })
                         .anyRequest().authenticated())
                 .sessionManagement(session -> session
                         .sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
@@ -108,8 +123,15 @@ public class SecurityConfig {
                 .exceptionHandling(eh -> eh
                         .authenticationEntryPoint((req, res, ex) ->
                                 writeError(res, 401, "UNAUTHENTICATED", "需要登录。"))
-                        .accessDeniedHandler((req, res, ex) ->
-                                writeError(res, 403, "FORBIDDEN", "无权访问该资源。")))
+                        .accessDeniedHandler((req, res, ex) -> {
+                            // CSRF 检查先于授权检查，访客写通知端点仍返回 401。
+                            var authentication = SecurityContextHolder.getContext().getAuthentication();
+                            if (notifications.matches(req) && !trustResolver.isAuthenticated(authentication)) {
+                                writeError(res, 401, "UNAUTHENTICATED", "需要登录。");
+                            } else {
+                                writeError(res, 403, "FORBIDDEN", "无权访问该资源。");
+                            }
+                        }))
                 .formLogin(form -> form.disable())
                 .httpBasic(basic -> basic.disable())
                 .logout(logout -> logout.disable());

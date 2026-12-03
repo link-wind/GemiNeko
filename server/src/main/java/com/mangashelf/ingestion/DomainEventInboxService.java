@@ -53,4 +53,20 @@ public class DomainEventInboxService {
         }
         return ClaimOutcome.APPLY;
     }
+
+    /**
+     * 按 (consumer_group, event_id) 纯事件幂等登记（不按聚合最大版本拦截）：
+     * 适用于通知扇出等不同业务里程碑并存的消费组（如作品发布与新章发布乱序到达均须送达，
+     * 业务去重由下游 (user_id, dedupe_key) 唯一索引保障）。
+     */
+    public boolean claimByEventIdInTransaction(String consumerGroup, DomainEventMessage event) {
+        int inserted = jdbc.update("""
+                INSERT INTO consumed_domain_events
+                    (consumer_group, event_id, aggregate_type, aggregate_id, aggregate_version)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (consumer_group, event_id) DO NOTHING
+                """, consumerGroup, event.eventId(), event.aggregateType(),
+                event.aggregateId(), event.aggregateVersion());
+        return inserted > 0;
+    }
 }
