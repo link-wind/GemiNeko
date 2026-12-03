@@ -445,3 +445,29 @@ a.up-tile:hover {
 .nav-mobile-sep { height: 1px; background: var(--glass-border-subtle); margin: 6px 4px; }
 
 /* 全部跨模块响应式断点统一收口至最后加载的 responsive.css，避免被 components.css / pages.css 同优先级规则覆盖。 */
+
+.nav-mobile-notifications { display: none; }
+.nav-icon-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 17px; min-height: 17px; padding: 0 4px;
+  border: 1px solid var(--card); border-radius: 999px;
+  background: var(--rose-soft); color: var(--rose-text);
+  font-size: 10px; font-weight: 750; line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+.nav-quick-btn .nav-icon-badge {
+  position: absolute; top: -4px; right: -6px;
+  background: var(--card);
+  border-color: var(--rose-border);
+}
+.nav-mobile-menu .nav-icon-badge { margin-inline-start: auto; }
+
+.notif-popover { width: 380px; }
+.notif-popover-scroll {
+  max-height: min(420px, max(100px, calc(100dvh - 150px)));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.notif-popover h2 {
+  flex: 1; margin: 0; font-size: 15px; color: var(--ink);
+}

@@ -26,7 +26,7 @@ export default function LoginPage() {
   const [sendingCode, setSendingCode] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const { refresh } = useAuth()
+  const { refresh, notifySessionTransition } = useAuth()
   const { showToast } = useToast()
   const navigate = useNavigate()
   const [params] = useSearchParams()
@@ -77,6 +77,7 @@ export default function LoginPage() {
     if (busy) return
     setError('')
     setBusy(true)
+    let transitioned = false
     try {
       if (mode === 'register') {
         await api.post('/api/v1/auth/register', {
@@ -85,6 +86,8 @@ export default function LoginPage() {
           ...(emailRequired ? { email: email.trim(), verificationCode: verificationCode.trim() } : {}),
         })
       }
+      transitioned = true
+      notifySessionTransition()
       await api.post('/api/v1/auth/login', { login: login.trim(), password })
       await refresh()
       showToast(mode === 'register' ? `欢迎加入，${login.trim()}` : '欢迎回来', 'success')
@@ -93,6 +96,7 @@ export default function LoginPage() {
       const safe = next && next.startsWith('/') && !next.startsWith('//') ? next : '/'
       navigate(safe)
     } catch (err) {
+      if (transitioned) void refresh()
       setError(err instanceof ApiError ? err.message : '网络错误')
     } finally {
       setBusy(false)

@@ -115,7 +115,10 @@
   .nav > nav,
   .nav .nav-search,
   .nav .nav-actions { display: none; }
-  .nav-mobile-search { display: inline-flex; }
+  .nav-mobile-search, .nav-mobile-notifications { display: inline-flex; }
+  .nav-mobile-notifications { flex-shrink: 0; }
+  .notif-panel .notif-action { min-height: 36px; }
+  .space-tabbar .ui-seg-tabs { flex-wrap: wrap; overflow: visible; border-radius: 16px; }
   .nav-fab { display: inline-flex; }
 
   .page { padding: 14px 14px 40px; }

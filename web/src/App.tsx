@@ -1,14 +1,16 @@
 import { MotionConfig } from 'motion/react'
 import { Suspense, lazy, useEffect, useState } from 'react'
-import { NavLink, Navigate, Route, Routes, useNavigate, useLocation } from 'react-router-dom'
+import { Link, NavLink, Navigate, Route, Routes, useNavigate, useLocation } from 'react-router-dom'
 import { useAuth } from './auth'
+import { formatUnreadBadge, NOTIFICATIONS_LINK } from './lib/notifications'
+import { NotificationProvider, useNotifications } from './notifications'
 import { ToastProvider } from './components/Toast'
 import BrandLogo from './components/ui/BrandLogo'
 import CommandPalette, { pushRecentSearch } from './components/ui/CommandPalette'
 import UserPopover from './components/UserPopover'
 import { BRAND_NAME, BRAND_NAME_ZH, BRAND_SEO_TITLE, pageTitle } from './lib/brand'
 import {
-  BookmarkIcon, CloseIcon, LogOutIcon, MenuIcon, MoonIcon,
+  BellIcon, BookmarkIcon, CloseIcon, LogOutIcon, MenuIcon, MoonIcon,
   SearchIcon, SettingsIcon, SunIcon,
 } from './components/Icons'
 
@@ -74,6 +76,9 @@ function PageFallback() {
 
 function Nav() {
   const { me, logout } = useAuth()
+  const { unreadCount } = useNotifications()
+  const badge = formatUnreadBadge(unreadCount)
+  const notificationsLabel = unreadCount ? `追更通知，${unreadCount} 条未读` : '追更通知'
   const navigate = useNavigate()
   const location = useLocation()
   const [kw, setKw] = useState('')
@@ -140,6 +145,14 @@ function Nav() {
           <SearchIcon size={16} />
         </button>
 
+        {me && (
+          <Link to={NOTIFICATIONS_LINK} className="nav-icon-btn nav-quick-btn nav-mobile-notifications"
+                aria-label={notificationsLabel}>
+            <BellIcon size={16} />
+            {badge && <span className="nav-icon-badge" aria-hidden="true">{badge}</span>}
+          </Link>
+        )}
+
         <UserPopover me={me} theme={theme} onToggleTheme={toggleTheme} onLogout={logout} />
       </header>
 
@@ -167,6 +180,10 @@ function Nav() {
             {me ? (
               <>
                 <NavLink to="/me"><BookmarkIcon size={15} />个人空间</NavLink>
+                <Link to={NOTIFICATIONS_LINK} aria-label={notificationsLabel} onClick={() => setMenuOpen(false)}>
+                  <BellIcon size={15} />追更通知
+                  {badge && <span className="nav-icon-badge" aria-hidden="true">{badge}</span>}
+                </Link>
                 <NavLink to="/settings"><SettingsIcon size={15} />账号与设置</NavLink>
               </>
             ) : (
@@ -217,6 +234,7 @@ export default function App() {
   return (
     <MotionConfig reducedMotion="user">
       <ToastProvider>
+        <NotificationProvider>
         <div className="app-shell">
           <Nav />
           <div className="app-main">
@@ -245,6 +263,7 @@ export default function App() {
           <Route path="/browse/:itemId/:episodeId" element={<BrowseWatch />} />
           {/* 私有页面：未登录原地展示「需要登录」，已登录兼容旧路由并跳至 /me */}
           <Route path="/me" element={<RequireAuth><Me /></RequireAuth>} />
+          <Route path="/notifications" element={<RequireAuth><Navigate to={NOTIFICATIONS_LINK} replace /></RequireAuth>} />
           <Route path="/shelf" element={<RequireAuth><Navigate to="/me?tab=favorites" replace /></RequireAuth>} />
           <Route path="/history" element={<RequireAuth><Navigate to="/me?tab=history" replace /></RequireAuth>} />
           <Route path="/uploads" element={<Navigate to="/me" replace />} />
@@ -256,7 +275,8 @@ export default function App() {
       </div>
       <Footer />
       </div>
-    </ToastProvider>
+        </NotificationProvider>
+      </ToastProvider>
     </MotionConfig>
   )
 }

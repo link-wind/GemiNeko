@@ -5,6 +5,7 @@ import { api } from '../api'
 import type { Me } from '../auth'
 import { BRAND_TITLE_FULL, DEFAULT_AVATAR_URL } from '../lib/brand'
 import CoverImage from './CoverImage'
+import NotificationBell from './NotificationBell'
 import {
   BoltIcon, BookOpenIcon, BookmarkIcon, CalendarIcon, ChevronDownIcon,
   ClockIcon, CloseIcon, FilmIcon, LogOutIcon, MoonIcon, PlayIcon,
@@ -180,6 +181,7 @@ export default function UserPopover({ me, theme, onToggleTheme, onLogout }: Prop
           >
             <ClockIcon size={16} />
           </NavLink>
+          <NotificationBell />
         </>
       )}
 

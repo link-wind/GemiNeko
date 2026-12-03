@@ -1,8 +1,10 @@
 import type { SVGProps } from 'react'
 import {
+  Bell,
   BookOpen,
   Bookmark,
   Calendar,
+  CheckCheck,
   CheckCircle2,
   ChevronDown,
   Clock,
@@ -141,4 +143,12 @@ export function ListIcon({ size = 15, ...p }: IconProps) {
 
 export function SparklesIcon({ size = 15, ...p }: IconProps) {
   return <Sparkles size={size} strokeWidth={1.85} aria-hidden="true" {...p} />
+}
+
+export function BellIcon({ size = 16, ...p }: IconProps) {
+  return <Bell size={size} strokeWidth={1.85} aria-hidden="true" {...p} />
+}
+
+export function CheckCheckIcon({ size = 16, ...p }: IconProps) {
+  return <CheckCheck size={size} strokeWidth={1.85} aria-hidden="true" {...p} />
 }

@@ -9,6 +9,9 @@ import {
   SearchIcon, SettingsIcon, SparklesIcon,
 } from '../components/Icons'
 import { useToast } from '../components/Toast'
+import NotificationList, { MarkAllNotificationsButton } from '../components/NotificationList'
+import { formatNotificationTime as fmtRelativeTime, formatUnreadBadge } from '../lib/notifications'
+import { useNotificationList, useNotifications } from '../notifications'
 import EmptyState from '../components/ui/EmptyState'
 import SegmentedTabs from '../components/ui/SegmentedTabs'
 import { BRAND_NAME, DEFAULT_AVATAR_URL } from '../lib/brand'
@@ -74,7 +77,7 @@ interface CalendarEntry {
 }
 
 type SpaceChannel = 'anime' | 'manga'
-type MainTab = 'continue' | 'favorites' | 'completed' | 'history'
+type MainTab = 'continue' | 'favorites' | 'completed' | 'history' | 'notifications'
 type ViewMode = 'grid' | 'list'
 type FavSort = 'recent' | 'title'
 
@@ -116,22 +119,6 @@ function fmtDate(iso: string | null | undefined): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ''
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-}
-
-function fmtRelativeTime(iso: string): string {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  const diffSec = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000))
-  if (diffSec < 60) return '刚刚'
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`
-  const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-  const now = new Date()
-  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
-  if (d >= yesterday && d < new Date(now.getFullYear(), now.getMonth(), now.getDate())) {
-    return `昨天 ${hhmm}`
-  }
-  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${hhmm}`
 }
 
 function historyGroupLabel(iso: string): '今天' | '昨天' | '更早' {
@@ -210,6 +197,7 @@ function parseExplicitSpace(params: URLSearchParams): SpaceChannel | null {
 /** 个人空间：动画空间与漫画空间完全分离展示，专属 KPI、Tab、主工作台与侧边栏各自独立。 */
 export default function Me() {
   const { me } = useAuth()
+  const { unreadCount } = useNotifications()
   const [params, setParams] = useSearchParams()
   const explicitSpace = parseExplicitSpace(params)
   const [autoSpace, setAutoSpace] = useState<SpaceChannel>('anime')
@@ -218,7 +206,7 @@ export default function Me() {
   const isManga = space === 'manga'
 
   const rawTab = params.get('tab')
-  const tab: MainTab = rawTab === 'favorites' || rawTab === 'completed' || rawTab === 'history'
+  const tab: MainTab = rawTab === 'favorites' || rawTab === 'completed' || rawTab === 'history' || rawTab === 'notifications'
     ? rawTab : 'continue'
 
   const [favorites, setFavorites] = useState<Favorite[]>([])
@@ -731,10 +719,15 @@ export default function Me() {
                     label: isManga ? '阅读历史' : '观看历史',
                     count: curHistory.length,
                   },
+                  {
+                    value: 'notifications',
+                    label: '追更通知',
+                    count: formatUnreadBadge(unreadCount) || undefined,
+                  },
                 ]}
               />
 
-              {tab !== 'history' && activeRawCount > 0 && (
+              {tab !== 'history' && tab !== 'notifications' && activeRawCount > 0 && (
                 <div className="space-view-seg" role="group" aria-label="视图模式">
                   <button
                     type="button"
@@ -759,7 +752,7 @@ export default function Me() {
             </div>
 
             {/* 轻量筛选条：仅在当前 Tab 有数据时展示，空态不占位 */}
-            {activeRawCount > 0 && (
+            {tab !== 'notifications' && activeRawCount > 0 && (
               <div className="space-filter-bar">
                 <div className="space-search-box">
                   <SearchIcon size={14} className="space-search-ico" />
@@ -808,7 +801,9 @@ export default function Me() {
             )}
 
             {/* 主内容面板 */}
-            {loading ? (
+            {tab === 'notifications' ? (
+              <NotificationsPanel />
+            ) : loading ? (
               <div className="space-card-grid">
                 {Array.from({ length: 8 }).map((_, i) => (
                   <div key={i}>
@@ -1411,5 +1406,27 @@ export default function Me() {
         </div>
       </main>
     </div>
+  )
+}
+
+function NotificationsPanel() {
+  const [unreadOnly, setUnreadOnly] = useState(false)
+  const { list, reload } = useNotificationList(unreadOnly, 100)
+
+  return (
+    <section className="notif-panel" aria-label="追更通知">
+      <div className="notif-toolbar">
+        <div className="notif-filters" role="group" aria-label="通知筛选">
+          <button type="button" className="notif-action" aria-pressed={!unreadOnly}
+                  onClick={() => setUnreadOnly(false)}>全部</button>
+          <button type="button" className="notif-action" aria-pressed={unreadOnly}
+                  onClick={() => setUnreadOnly(true)}>仅未读</button>
+        </div>
+        <button type="button" className="notif-action" disabled={list?.loading === true}
+                onClick={() => void reload()}>刷新</button>
+        <MarkAllNotificationsButton />
+      </div>
+      <NotificationList list={list} reload={reload} unreadOnly={unreadOnly} showReadAction />
+    </section>
   )
 }
