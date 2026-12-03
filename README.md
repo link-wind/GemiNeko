@@ -8,7 +8,9 @@
 ## 文档
 
 - [详细设计 v0.1](docs/DESIGN.md) —— 产品边界、领域模型、异步处理、接入协议与验收标准
-- [系统架构图](docs/architecture.png)（可编辑源文件 [architecture.drawio](docs/architecture.drawio)）
+- [系统架构图](docs/architecture.png)（可编辑源文件 [architecture.drawio](docs/architecture.drawio)，已对齐 Wave 4 现状）
+- [架构决策记录（ADR）](docs/adr/ADR-001-modular-monolith-and-ownership.md) —— [ADR-001 模块化单体与数据所有权](docs/adr/ADR-001-modular-monolith-and-ownership.md)、[ADR-002 分角色连接池与虚拟线程](docs/adr/ADR-002-role-pools-and-virtual-threads.md)
+- [分布式演进与现状对齐](docs/distributed-evolution.md) —— 多实例已落地边界与跨机/高可用演进规划
 - [服务器部署](docs/deploy-server.md) —— Docker Compose、域名/TLS、管理员初始化与备份
 - [验证记录](docs/validation/) —— 每个里程碑的实测结果
 - [API 文档](docs/api/) —— 按里程碑逐步补充
@@ -19,14 +21,15 @@
 
 | 层 | 选型 |
 | --- | --- |
-| 后端 | Java 25 · Spring Boot 4.x · Spring Security + Spring Session JDBC · Spring JDBC（显式 SQL） |
-| AI | Spring AI 2.x（仅 Embedding / RAG 接入，创作 Agent 保留在 MangaWeaver） |
-| 数据 | PostgreSQL + pgvector / pg_trgm · Flyway 迁移 |
-| 异步 | RabbitMQ（数据库任务为事实，队列只通知） |
-| 存储 | S3 兼容对象存储（私有桶、签名上传、按需媒体授权） |
-| 处理 | 固定 Python 任务入口 + FFmpeg（分页、媒体校验、OCR、索引） |
+| 后端 | Java 25 · Spring Boot 4.1.2 · Spring Security + Spring Session JDBC · Spring JDBC（显式 SQL）· ArchUnit 10 条架构门禁 |
+| AI | Spring AI 2.0.2 + 本地 ONNX `multilingual-e5-small`（仅 Embedding / 混合检索与 RAG，创作 Agent 保留在 MangaWeaver） |
+| 数据 | PostgreSQL 18 + pgvector / pg_trgm · Flyway 迁移（V1–V42） |
+| 缓存 | Redis 7（可选，256MB LRU：共享元数据缓存、代理限流、定时同步三态互斥锁）+ L1 `HotspotCache` 跨实例失效广播 |
+| 异步 | RabbitMQ 4（数据库任务与 Outbox 为事实，队列分发任务三队列、领域事件与缓存失效广播） |
+| 存储 | SeaweedFS 3.96（S3 兼容私有桶、短期预签名直传/直读、Range / 304） |
+| 处理 | 固定 Python 任务入口 + FFmpeg（分页、媒体校验、浏览器解析、OCR） |
 | 前端 | React + TypeScript + Vite |
-| 部署 | Docker Compose（PostgreSQL / RabbitMQ / MinIO / API / Worker） |
+| 部署 | Docker Compose（PostgreSQL 18 / RabbitMQ 4 / SeaweedFS / Redis 7 / API / Worker，支持 `multi` 多实例演练） |
 
 > 界面风格参照 [gugu.fan](https://gugu.fan/)（B 站蓝系：底 `#f8f9fa`、主操作 `#00aeec`、
 > 链接 `#00658b`、白卡片 12px 圆角、胶囊搜索、半透明毛玻璃顶栏），无广告。
@@ -79,10 +82,12 @@
 | CI 门禁与前端按需拆包 | `hls.js` 动态懒加载、首屏分包优化、GitHub Actions CI、OpenSpec 严格校验清零 | ✅ 已完成（2026-12-02，见 docs/validation/harden-ci-chunking-and-spec-hygiene.md） |
 | 多语言语义检索升级 | `multilingual-e5-small`（384 维）、模型名配置隔离、`VectorGate` 无答案门限与候选池 IDF 重排 | ✅ 已完成（2026-12-02，见 docs/validation/upgrade-multilingual-embedding-and-rerank.md） |
 | 前端高级剧情搜索 | 全站搜索页接入结构化混合检索、最多 8 项字面排除词、结果导航富化与 503 显式降级 | ✅ 已完成（2026-12-02，见 docs/validation/expose-structured-search-in-web.md） |
+| Wave 1–3 架构与运行态治理 | 零模块循环/跨模块 Repo 清零、通用领域事件 Outbox（V41）+ 增量检索 + 追更通知（V42）、L1 缓存跨实例广播、分角色连接池与虚拟线程对照实测 | ✅ 已完成（2026-12-02–12-03，见 docs/adr/ADR-001-modular-monolith-and-ownership.md、docs/adr/ADR-002-role-pools-and-virtual-threads.md 及 docs/validation/ 对应文档） |
+| Wave 4 外部源韧性与模块拆解 | 统一 Java HTTP `ExternalHttpClients` 工厂、外部源 Java HTTP 在线/后台（`sync:*`）熔断隔离（浏览器解析源走 Playwright 例外）、独立 `seo` 模块、`external` 四子包严格 DAG、37 端点拆分与 ArchUnit 10/10 | ✅ 已完成（2026-12-03，见 docs/validation/unify-external-http-clients-and-resilience.md、decompose-external-modules-and-seo.md） |
 
 首个完整产品里程碑是 M3。每个里程碑开始时在 `openspec/changes/` 建立对应变更提案。
 
-**M0–M35、Backend V2、目录双向关联及工程收口里程碑全部完成**，含 GemiNeko 液态玻璃改版、访客浏览、实时超清与 CI 自动化门禁。
+**M0–M35、Backend V2、目录双向关联及 Wave 1–4 架构治理里程碑全部完成**，含 GemiNeko 液态玻璃改版、访客浏览、实时超清、ArchUnit 10/10 硬门禁与 CI 自动化验证。
 验证记录见 `docs/validation/`，部署见 `docs/deploy-server.md` 与下方本地开发。
 
 ## 本地开发
@@ -166,8 +171,8 @@ export JAVA_HOME="/opt/homebrew/opt/openjdk@25/libexec/openjdk.jdk/Contents/Home
 - **一键复现命令**：
 
 ```bash
-cd server && ./mvnw -B test -Dtest='*Test'                     # 后端非容器单测（CI 快速门禁）
-cd server && ./mvnw -B test                                    # 全量 125 项（含 PostgreSQL/RabbitMQ 故障注入与混合检索 IT）
+cd server && ./mvnw -B test -Dtest='*Test'                     # 后端非容器单测（含 ArchUnit 10/10 与 37 路由契约）
+cd server && ./mvnw -B test                                    # 全量 218 项（含 PostgreSQL 18 / RabbitMQ 4 故障注入、事件、通知与检索 IT）
 python3 -m unittest discover -s processing/tests -v            # Python 固定任务协议与快解单测
 npm --prefix web run build                                     # 前端类型检查与按需分包构建
 openspec validate --all --strict --no-interactive              # OpenSpec 全库严格校验
@@ -184,6 +189,10 @@ python3 scripts/bench/run_load_bench.py --base http://127.0.0.1:8080 --vus 24 --
 - [异步任务可靠性与故障注入验证](docs/validation/harden-reliable-jobs-and-fault-injection.md)
 - [站内混合检索基线与 Rerank 实测](docs/validation/benchmark-and-optimize-hybrid-search.md)
 - [多语言 Embedding 升级、无答案门限与 IDF 重排实测](docs/validation/upgrade-multilingual-embedding-and-rerank.md)
+- [分角色连接池预算与 Java 25 虚拟线程对照实测](docs/validation/configure-role-pools-and-workload-experiments.md)
+- [领域事件驱动的持久化站内追更通知验证](docs/validation/event-driven-catchup-notifications.md)
+- [统一 ExternalHttpClients 工厂与全外部源韧性隔离验证](docs/validation/unify-external-http-clients-and-resilience.md)
+- [独立 SEO 模块与 external 四子包分层拆解验证](docs/validation/decompose-external-modules-and-seo.md)
 
 ## 工程目录
 

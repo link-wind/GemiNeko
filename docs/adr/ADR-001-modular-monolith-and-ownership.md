@@ -35,3 +35,16 @@ Wave 0 源码审计（基线 `6533126`）显示当前后端采用单一 Java 工
 
 - **Wave 1-B**：清零全部 Controller 裸 `JdbcTemplate` 豁免（`MangaProgressController`、`SeoController` 下沉至 `MangaProgressRepository`、`SeoRepository` + `SeoRenderService`），拆解 `BangumiService` 并将 `bangumi_subjects` SQL 收口至 `BangumiRepository`。
 - **Wave 1-C**：通过 `config.RequestPrincipal` 解耦最后一组 `config <-> identity` 循环，并将剩余 16 处跨模块 `Repository` 引用全部收口至 `JobCreationService`、`AssetAccessService`、`CatalogService`、`AnimationService`。至此 `ArchitectureRulesTest` 达成 **零模块循环（严格 10 模块 DAG）、零跨模块 Repository、零 Controller 裸 JdbcTemplate、零跨模块写表** 的全量零例外硬门禁。
+
+## 演进记录（2026-12-03 · Wave 4-A / Wave 4-B）
+
+- **Wave 4-A（`unify-external-http-clients-and-resilience`）**：
+  - 在 `config` 引入统一工厂 `ExternalHttpClients`（按规格缓存复用、规范化代理校验与 Docker 环回改写、凭据脱敏日志与 `@PreDestroy` 优雅关闭），收口全仓 17 处散落的 `HttpClient.newBuilder()`；
+  - 升级 `ProviderResilienceGuard`（HTTP 状态感知 `executeHttp`、单调 `epoch` 防迟到响应污染、`HALF_OPEN` `Error` 探针位兜底释放、在线 `live` 与后台 `sync:*` 断路桶严格隔离）；
+  - `ArchitectureRulesTest` 新增第 8 条门禁 `onlyExternalHttpClientsMayCreateHttpClients`（同时拦截直接调用与 `::` 方法引用）。
+- **Wave 4-B（`decompose-external-modules-and-seo`）**：
+  - 保留其余 9 个健康顶层模块（`identity`/`catalog`/`library`/`animation`/`storage`/`ingestion`/`retrieval`/`integration`/`config`）零改动，仅对膨胀的 `external` 做外科手术式拆解；
+  - 将零耦合的 `SeoController`、`SeoRenderService`、`SeoRepository` 独立为第 11 个顶层模块 `com.mangashelf.seo`；
+  - 将 `com.mangashelf.external`（68 类）拆解为严格单向四子包 DAG：`discovery`(9) → `{anime(24), manga(7), provider(28)}`、`anime` → `provider`、`manga` → `provider`，`anime` 与 `manga` 零互引，`external` 根包生产类清零；通过 `external.provider.CatalogScoreRecomputer` 回调端口（由 `discovery.CatalogRankingService` 实现）消除同步任务对 `discovery` 的反向依赖；
+  - 将原 449 行、37 端点的 `ExternalController` 拆分为 5 个单职责 Controller（`ExternalSourceController`、`ExternalPlaybackController`、`ExternalCatalogController`、`BangumiController`、`CatalogRankingController`），并新增 `ExternalControllerRoutesContractTest` 锁定全部 37 条 `(HTTP method, path)` 路由与类注解、鉴权分组（21 条 `@AuthUser` / 16 条公开或 `@OptionalAuthUser`），以及 `/api/v1/admin/anime-hd-enrich` 的 `banners`/`catalog` 查询参数名与 `/api/v1/calendar/ics` 的 `text/calendar` 声明；
+  - `ArchitectureRulesTest` 扩至 **10/10 零例外硬门禁**（补充 `config`/`ingestion` 禁反调 `seo`、规则 #9 `seo` 与 `external` 零互引、规则 #10 `external` 根包清零与四子包单向分层 DAG），全仓共 **11 个顶层模块、192 个生产类**。

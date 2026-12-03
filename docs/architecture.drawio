@@ -1,93 +1,232 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <mxfile host="drawio" version="31.1.8">
   <diagram id="mangashelf-architecture" name="系统架构">
-    <mxGraphModel dx="1500" dy="1060" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1500" pageHeight="1060" background="#ffffff" math="0" shadow="0">
+    <mxGraphModel dx="1740" dy="1340" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1740" pageHeight="1340" background="#ffffff" math="0" shadow="0">
       <root>
         <mxCell id="0"/>
         <mxCell id="1" parent="0"/>
-        <mxCell id="2" value="MangaShelf · 漫画阅读与动画内容平台" style="text;html=1;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=28;fontStyle=1;fontColor=#202734;fontFamily=PingFang SC;" vertex="1" parent="1">
-          <mxGeometry x="60" y="20" width="1300" height="50" as="geometry"/>
+
+        <!-- Title & Subtitle (Shared Codebase Metrics) -->
+        <mxCell id="2" value="MangaShelf（GemiNeko）· 系统架构" style="text;html=1;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=26;fontStyle=1;fontColor=#1e293b;fontFamily=PingFang SC;" vertex="1" parent="1">
+          <mxGeometry x="110" y="18" width="1590" height="40" as="geometry"/>
         </mxCell>
-        <mxCell id="3" value="设计 v0.1 · 2026-11-07 · 一个 Java 工程，API 与 Worker 两种运行角色；创作 Agent 保留在 MangaWeaver" style="text;html=1;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=15;fontColor=#677084;fontFamily=PingFang SC;" vertex="1" parent="1">
-          <mxGeometry x="60" y="70" width="1300" height="30" as="geometry"/>
+        <mxCell id="3" value="2026-12-03 · Wave 4 现状 · 单工程 192 个生产类（Java 25 / Spring Boot 4.1.2）· API / Worker 双角色 · 11 模块严格 DAG · ArchUnit 10/10 零例外" style="text;html=1;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=14;fontColor=#5c687c;fontFamily=PingFang SC;" vertex="1" parent="1">
+          <mxGeometry x="110" y="58" width="1590" height="28" as="geometry"/>
         </mxCell>
-        <mxCell id="4" value="客户端" style="swimlane;html=1;startSize=30;horizontal=1;rounded=1;arcSize=8;container=1;pointerEvents=0;collapsible=0;fillColor=#f6f8fc;swimlaneFillColor=#ffffff;strokeColor=#dce2eb;fontColor=#47536a;fontSize=16;fontStyle=1;fontFamily=PingFang SC;" vertex="1" parent="1">
-          <mxGeometry x="60" y="120" width="1300" height="130" as="geometry"/>
+
+        <!-- Tier 1: Clients & Crawlers -->
+        <mxCell id="10" value="客户端与入口层" style="swimlane;html=1;startSize=30;horizontal=1;rounded=1;arcSize=8;container=1;pointerEvents=0;collapsible=0;fillColor=#f6f8fc;swimlaneFillColor=#ffffff;strokeColor=#dce2eb;fontColor=#47536a;fontSize=15;fontStyle=1;fontFamily=PingFang SC;" vertex="1" parent="1">
+          <mxGeometry x="110" y="100" width="1280" height="114" as="geometry"/>
         </mxCell>
-        <mxCell id="5" value="漫画网站 · React / TypeScript&#xa;书库 · 在线阅读 · 动画观看 · 智能检索" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#edf3ff;strokeColor=#a7bce5;fontColor=#223854;fontSize=17;fontFamily=PingFang SC;spacing=10;" vertex="1" parent="4">
-          <mxGeometry x="30" y="50" width="520" height="60" as="geometry"/>
+        <mxCell id="11" value="&lt;b&gt;Web 前端 · React / TypeScript / Vite&lt;/b&gt;&lt;br&gt;书库 · 漫画阅读 · 动画观看（WebGPU 超清）· 剧情检索 · 追更通知 · Nginx 反代" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#edf3ff;strokeColor=#a7bce5;fontColor=#223854;fontSize=13;fontFamily=PingFang SC;spacing=6;" vertex="1" parent="10">
+          <mxGeometry x="20" y="42" width="540" height="58" as="geometry"/>
         </mxCell>
-        <mxCell id="6" value="MangaWeaver · 独立创作客户端&#xa;Agent / Creator ↔ Reviewer · 生成与审查" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;dashed=1;fillColor=#f2effa;strokeColor=#b3a5ce;fontColor=#493b65;fontSize=17;fontFamily=PingFang SC;spacing=10;" vertex="1" parent="4">
-          <mxGeometry x="750" y="50" width="520" height="60" as="geometry"/>
+        <mxCell id="12" value="&lt;b&gt;搜索引擎与 AI 爬虫&lt;/b&gt;&lt;br&gt;动态 sitemap · llms.txt · 预渲染 HTML" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#eef8fa;strokeColor=#99c8d4;fontColor=#1d4e5a;fontSize=13;fontFamily=PingFang SC;spacing=6;" vertex="1" parent="10">
+          <mxGeometry x="585" y="42" width="290" height="58" as="geometry"/>
         </mxCell>
-        <mxCell id="7" value="Java API · Spring Boot / Spring Security / Spring JDBC / Spring AI" style="swimlane;html=1;startSize=40;horizontal=1;rounded=1;arcSize=8;container=1;pointerEvents=0;collapsible=0;fillColor=#edf3ff;swimlaneFillColor=#f9fbff;strokeColor=#a7bce5;fontColor=#223854;fontSize=18;fontStyle=1;fontFamily=PingFang SC;" vertex="1" parent="1">
-          <mxGeometry x="60" y="320" width="1300" height="150" as="geometry"/>
+        <mxCell id="13" value="&lt;b&gt;MangaWeaver · 独立创作客户端&lt;/b&gt;&lt;br&gt;限权 Token · 素材导出 / 成片回传（Agent 留端侧）" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;dashed=1;fillColor=#f4f0fb;strokeColor=#b3a5ce;fontColor=#493b65;fontSize=13;fontFamily=PingFang SC;spacing=6;" vertex="1" parent="10">
+          <mxGeometry x="900" y="42" width="360" height="58" as="geometry"/>
         </mxCell>
-        <mxCell id="8" value="身份与目录&#xa;Session / Token · 作品 / 章节 / 版本" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#c6d4ed;fontColor=#344560;fontSize=16;fontFamily=PingFang SC;spacing=8;" vertex="1" parent="7">
-          <mxGeometry x="30" y="60" width="380" height="60" as="geometry"/>
+
+        <!-- Tier 2: Shared Java Modular Monolith & API Role Entry -->
+        <mxCell id="20" value="Java 共享工程与 API 入口层（11 模块分层 DAG · API 角色：--mangashelf.role=api · HikariCP 默认 16 / 3s）" style="swimlane;html=1;startSize=36;horizontal=1;rounded=1;arcSize=6;container=1;pointerEvents=0;collapsible=0;fillColor=#edf3ff;swimlaneFillColor=#f9fbff;strokeColor=#9db6e2;fontColor=#223854;fontSize=15;fontStyle=1;fontFamily=PingFang SC;" vertex="1" parent="1">
+          <mxGeometry x="110" y="270" width="1280" height="426" as="geometry"/>
         </mxCell>
-        <mxCell id="9" value="阅读与动画发布&#xa;来源映射 · 进度 · 上传 / 播放授权" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#c6d4ed;fontColor=#344560;fontSize=16;fontFamily=PingFang SC;spacing=8;" vertex="1" parent="7">
-          <mxGeometry x="460" y="60" width="380" height="60" as="geometry"/>
+
+        <!-- API Left: Core Domain & Entry Modules (8 modules, top-down topological order) -->
+        <mxCell id="21" value="站内业务与独立入口模块（8 模块 · 单一写所有者 · 零跨模块 Repository）" style="swimlane;html=1;startSize=28;horizontal=1;rounded=1;arcSize=6;container=1;pointerEvents=0;collapsible=0;fillColor=#f4f7fd;swimlaneFillColor=#ffffff;strokeColor=#c6d4ed;fontColor=#344560;fontSize=13;fontStyle=1;fontFamily=PingFang SC;" vertex="1" parent="20">
+          <mxGeometry x="20" y="46" width="596" height="250" as="geometry"/>
         </mxCell>
-        <mxCell id="10" value="检索与客户端接入&#xa;混合召回 / RAG · 素材导出 / 成片回传" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#c6d4ed;fontColor=#344560;fontSize=16;fontFamily=PingFang SC;spacing=8;" vertex="1" parent="7">
-          <mxGeometry x="890" y="60" width="380" height="60" as="geometry"/>
+        <mxCell id="22" value="&lt;b&gt;retrieval (11)&lt;/b&gt;&lt;br&gt;pg_trgm + e5-small 384d" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#c6d4ed;fontColor=#344560;fontSize=12;fontFamily=PingFang SC;spacing=4;" vertex="1" parent="21">
+          <mxGeometry x="12" y="36" width="184" height="48" as="geometry"/>
         </mxCell>
-        <mxCell id="11" value="PostgreSQL&#xa;内容 / 来源 / 任务 / Outbox&#xa;pgvector · pg_trgm" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;size=15;fillColor=#edf6f1;strokeColor=#93b5a2;fontColor=#294c3d;fontSize=17;fontFamily=PingFang SC;spacingTop=8;" vertex="1" parent="1">
-          <mxGeometry x="90" y="570" width="320" height="110" as="geometry"/>
+        <mxCell id="23" value="&lt;b&gt;integration (3)&lt;/b&gt;&lt;br&gt;MangaWeaver 导出与发布" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#f8f5fc;strokeColor=#cabee0;fontColor=#493b65;fontSize=12;fontFamily=PingFang SC;spacing=4;" vertex="1" parent="21">
+          <mxGeometry x="206" y="36" width="184" height="48" as="geometry"/>
         </mxCell>
-        <mxCell id="12" value="RabbitMQ&#xa;任务通知 · 发布确认 / 消费确认&#xa;数据库任务记录是事实" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#fff6e3;strokeColor=#d4b775;fontColor=#705324;fontSize=17;fontFamily=PingFang SC;spacing=10;" vertex="1" parent="1">
-          <mxGeometry x="550" y="570" width="320" height="110" as="geometry"/>
+        <mxCell id="24" value="&lt;b&gt;seo (3) · 独立顶层&lt;/b&gt;&lt;br&gt;与 external 零互引" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#eef8fa;strokeColor=#99c8d4;fontColor=#1d4e5a;fontSize=12;fontFamily=PingFang SC;spacing=4;" vertex="1" parent="21">
+          <mxGeometry x="400" y="36" width="184" height="48" as="geometry"/>
         </mxCell>
-        <mxCell id="13" value="S3 兼容对象存储&#xa;原漫画 / 页面图 / 视频 / 字幕&#xa;私有对象 · 临时授权" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;size=15;fillColor=#edf6f1;strokeColor=#93b5a2;fontColor=#294c3d;fontSize=17;fontFamily=PingFang SC;spacingTop=8;" vertex="1" parent="1">
-          <mxGeometry x="1010" y="570" width="320" height="110" as="geometry"/>
+        <mxCell id="25" value="&lt;b&gt;animation (7)&lt;/b&gt;&lt;br&gt;动画版本 · 漫画来源映射" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#c6d4ed;fontColor=#344560;fontSize=12;fontFamily=PingFang SC;spacing=4;" vertex="1" parent="21">
+          <mxGeometry x="12" y="94" width="184" height="48" as="geometry"/>
         </mxCell>
-        <mxCell id="14" value="Worker · 与 API 共用 Java 工程" style="swimlane;html=1;startSize=35;horizontal=1;rounded=1;arcSize=8;container=1;pointerEvents=0;collapsible=0;fillColor=#fff6e3;swimlaneFillColor=#fffdfa;strokeColor=#d4b775;fontColor=#705324;fontSize=17;fontStyle=1;fontFamily=PingFang SC;" vertex="1" parent="1">
-          <mxGeometry x="460" y="790" width="500" height="170" as="geometry"/>
+        <mxCell id="26" value="&lt;b&gt;library (12)&lt;/b&gt;&lt;br&gt;收藏 · 历史 · 进度 · 通知" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#c6d4ed;fontColor=#344560;fontSize=12;fontFamily=PingFang SC;spacing=4;" vertex="1" parent="21">
+          <mxGeometry x="206" y="94" width="184" height="48" as="geometry"/>
         </mxCell>
-        <mxCell id="15" value="任务领取 / 租约 / 阶段提交 / 媒体校验 / 索引" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#dfcda8;fontColor=#5e513d;fontSize=15;fontFamily=PingFang SC;spacing=8;" vertex="1" parent="14">
-          <mxGeometry x="20" y="50" width="460" height="40" as="geometry"/>
+        <mxCell id="27" value="&lt;b&gt;catalog (11)&lt;/b&gt;&lt;br&gt;作品 / 章节 / 版本（单写）" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#c6d4ed;fontColor=#344560;fontSize=12;fontFamily=PingFang SC;spacing=4;" vertex="1" parent="21">
+          <mxGeometry x="400" y="94" width="184" height="48" as="geometry"/>
         </mxCell>
-        <mxCell id="16" value="固定 Python / FFmpeg 任务&#xa;分页 · MAGI / OCR · 图像与音视频元数据" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#f6f5f1;strokeColor=#d4cabb;fontColor=#5e513d;fontSize=15;fontFamily=PingFang SC;spacing=6;" vertex="1" parent="14">
-          <mxGeometry x="20" y="110" width="460" height="45" as="geometry"/>
+        <mxCell id="28" value="&lt;b&gt;storage (10)&lt;/b&gt;&lt;br&gt;S3 私有桶 · 签名窗口复用" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#c6d4ed;fontColor=#344560;fontSize=12;fontFamily=PingFang SC;spacing=4;" vertex="1" parent="21">
+          <mxGeometry x="12" y="152" width="282" height="46" as="geometry"/>
         </mxCell>
-        <mxCell id="17" value="HTTPS · Session / CSRF" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeColor=#8191ad;fontColor=#61708b;fontSize=13;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.16;entryY=0;" edge="1" parent="1" source="5" target="7">
+        <mxCell id="29" value="&lt;b&gt;identity (25)&lt;/b&gt;&lt;br&gt;Session JDBC · 邮箱验证 · 限权 Token" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#c6d4ed;fontColor=#344560;fontSize=12;fontFamily=PingFang SC;spacing=4;" vertex="1" parent="21">
+          <mxGeometry x="302" y="152" width="282" height="46" as="geometry"/>
+        </mxCell>
+        <mxCell id="291" value="顶层 DAG：retrieval / integration → animation / catalog / storage；library → catalog；核心域 → ingestion / identity / config；seo 仅依赖 identity / config" style="text;html=1;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=10.5;fontColor=#5a6a85;fontFamily=PingFang SC;" vertex="1" parent="21">
+          <mxGeometry x="10" y="204" width="576" height="38" as="geometry"/>
+        </mxCell>
+
+        <!-- API Right: external 4-subpackage strict DAG (68 classes, all 5 edges explicit) -->
+        <mxCell id="30" value="external 模块 · 四子包单向分层 DAG（68 类 · 根包 0 类）" style="swimlane;html=1;startSize=28;horizontal=1;rounded=1;arcSize=6;container=1;pointerEvents=0;collapsible=0;fillColor=#f4f7fd;swimlaneFillColor=#ffffff;strokeColor=#b5c8eb;fontColor=#223854;fontSize=13;fontStyle=1;fontFamily=PingFang SC;" vertex="1" parent="20">
+          <mxGeometry x="684" y="46" width="576" height="250" as="geometry"/>
+        </mxCell>
+        <mxCell id="31" value="&lt;b&gt;discovery (9)&lt;/b&gt; · 评分榜（实现 CatalogScoreRecomputer）· 推荐 · 多源发现 · 跨源关联" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#edf3ff;strokeColor=#a6bce6;fontColor=#223854;fontSize=12;fontFamily=PingFang SC;spacing=4;" vertex="1" parent="30">
+          <mxGeometry x="16" y="38" width="544" height="42" as="geometry"/>
+        </mxCell>
+        <mxCell id="32" value="&lt;b&gt;anime (24)&lt;/b&gt; · 外部番剧 / 播放 / 弹幕&lt;br&gt;Bangumi 日历 · 定时同步（5 Controller）" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#c2d2ee;fontColor=#344560;fontSize=12;fontFamily=PingFang SC;spacing=4;" vertex="1" parent="30">
+          <mxGeometry x="16" y="104" width="256" height="54" as="geometry"/>
+        </mxCell>
+        <mxCell id="33" value="&lt;b&gt;manga (7)&lt;/b&gt; · 外部漫画目录 / 进度&lt;br&gt;统一源入口 · 同步（与 anime 零互引）" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#c2d2ee;fontColor=#344560;fontSize=12;fontFamily=PingFang SC;spacing=4;" vertex="1" parent="30">
+          <mxGeometry x="304" y="104" width="256" height="54" as="geometry"/>
+        </mxCell>
+        <mxCell id="34" value="&lt;b&gt;provider (28)&lt;/b&gt; · 上游 HTTP / 规则 / 解码器 · 封面与页图缓存&lt;br&gt;CatalogScoreRecomputer 回调端口（零向上依赖）" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#f6f8fc;strokeColor=#9db4d8;fontColor=#344560;fontSize=12;fontFamily=PingFang SC;spacing=4;" vertex="1" parent="30">
+          <mxGeometry x="16" y="182" width="544" height="52" as="geometry"/>
+        </mxCell>
+        <!-- All 5 Internal DAG edges inside external (including discovery -> provider down center corridor) -->
+        <mxCell id="301" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endSize=5;strokeColor=#7e97c4;exitX=0.235;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="30" source="31" target="32">
           <mxGeometry relative="1" as="geometry"/>
         </mxCell>
-        <mxCell id="18" value="HTTPS · 限权 Token" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeColor=#a390be;fontColor=#75608d;fontSize=13;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.84;entryY=0;" edge="1" parent="1" source="6" target="7">
+        <mxCell id="302" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endSize=5;strokeColor=#7e97c4;exitX=0.765;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="30" source="31" target="33">
           <mxGeometry relative="1" as="geometry"/>
         </mxCell>
-        <mxCell id="19" value="SQL / 事务" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#8191ad;fontColor=#61708b;fontSize=13;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=0.146;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="7" target="11">
+        <mxCell id="303" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endSize=5;strokeColor=#7e97c4;exitX=0.5;exitY=1;entryX=0.235;entryY=0;" edge="1" parent="30" source="32" target="34">
           <mxGeometry relative="1" as="geometry"/>
         </mxCell>
-        <mxCell id="20" value="Outbox 派发" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#b99a58;fontColor=#8b713d;fontSize=13;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="7" target="12">
+        <mxCell id="304" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endSize=5;strokeColor=#7e97c4;exitX=0.5;exitY=1;entryX=0.765;entryY=0;" edge="1" parent="30" source="33" target="34">
           <mxGeometry relative="1" as="geometry"/>
         </mxCell>
-        <mxCell id="21" value="核验 / 签名" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#8191ad;fontColor=#61708b;fontSize=13;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=0.854;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="7" target="13">
+        <mxCell id="305" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endSize=5;strokeColor=#5d7db8;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="30" source="31" target="34">
           <mxGeometry relative="1" as="geometry"/>
         </mxCell>
-        <mxCell id="22" value="领取通知" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#b99a58;fontColor=#8b713d;fontSize=13;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="12" target="14">
-          <mxGeometry relative="1" as="geometry"/>
+
+        <!-- API Bottom Bar: config & ingestion (Foundation Layers) -->
+        <mxCell id="36" value="&lt;b&gt;config (19) · 最底层基础设施护栏（零向上依赖）&lt;/b&gt;&lt;br&gt;ExternalHttpClients（统一工厂/代理/关闭）· ProviderResilienceGuard（live / sync:* 隔离）&lt;br&gt;HotspotCache L1 + API 跨实例广播监听（@Profile(&quot;api&quot;)）· W3C Trace Context" style="rounded=1;whiteSpace=wrap;html=1;arcSize=8;fillColor=#f2f6fd;strokeColor=#a9bee5;fontColor=#2b3f5c;fontSize=12;fontFamily=PingFang SC;spacing=5;" vertex="1" parent="20">
+          <mxGeometry x="20" y="328" width="596" height="82" as="geometry"/>
         </mxCell>
-        <mxCell id="23" value="租约 / 结果 / 事件" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#93b5a2;fontColor=#557a68;fontSize=13;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0.5;entryY=1;" edge="1" parent="1" source="14" target="11">
-          <mxGeometry relative="1" as="geometry">
-            <Array as="points"><mxPoint x="250" y="875"/></Array>
+        <mxCell id="37" value="&lt;b&gt;ingestion (22) · 任务与领域事件底座（仅依赖 identity / config）&lt;/b&gt;&lt;br&gt;JobCreationService · OutboxRepository · DomainEventPublisher · JobEventsStream SSE&lt;br&gt;双角色共享定时：JobDispatcher（Outbox 派发）· LeaseRecoveryScanner（过期租约恢复）" style="rounded=1;whiteSpace=wrap;html=1;arcSize=8;fillColor=#fffaf0;strokeColor=#dfc78d;fontColor=#654c22;fontSize=12;fontFamily=PingFang SC;spacing=5;" vertex="1" parent="20">
+          <mxGeometry x="684" y="328" width="576" height="82" as="geometry"/>
+        </mxCell>
+
+        <!-- Inter-group DAG arrows inside Java Module Layer -->
+        <mxCell id="201" value="CatalogService&lt;br&gt;/ identity" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endSize=6;strokeColor=#6c87b8;fontColor=#4e648a;fontSize=10;fontFamily=PingFang SC;labelBackgroundColor=none;exitX=0;exitY=0.5;entryX=1;entryY=0.5;" edge="1" parent="20" source="30" target="21">
+          <mxGeometry x="0" y="-22" relative="1" as="geometry">
+            <mxPoint as="offset"/>
           </mxGeometry>
         </mxCell>
-        <mxCell id="24" value="读取输入 / 上传产物" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#93b5a2;fontColor=#557a68;fontSize=13;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0.5;entryY=1;" edge="1" parent="1" source="14" target="13">
-          <mxGeometry relative="1" as="geometry">
-            <Array as="points"><mxPoint x="1170" y="875"/></Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="25" value="JSON 清单 / JSONL" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#b8aa8c;fontSize=11;fontColor=#8a7a5f;fontFamily=PingFang SC;labelBackgroundColor=#fffdfa;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="14" source="15" target="16">
+        <mxCell id="202" value="单向依赖 config" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endSize=5;strokeColor=#7e97c4;fontColor=#4e648a;fontSize=10;fontFamily=PingFang SC;labelBackgroundColor=#f9fbff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="20" source="21" target="36">
           <mxGeometry relative="1" as="geometry"/>
         </mxCell>
-        <mxCell id="26" value="媒体直传 / 直读" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;dashed=1;strokeColor=#a4b0c2;fontColor=#77849b;fontSize=13;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=1;entryY=0.5;" edge="1" parent="1" source="4" target="13">
-          <mxGeometry relative="1" as="geometry">
-            <Array as="points"><mxPoint x="1420" y="185"/><mxPoint x="1420" y="625"/></Array>
+        <mxCell id="203" value="任务 / 领域事件" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endSize=5;strokeColor=#b99a58;fontColor=#7f632e;fontSize=10;fontFamily=PingFang SC;labelBackgroundColor=#f9fbff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="20" source="30" target="37">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="204" value="config" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endSize=6;strokeColor=#6c87b8;fontColor=#4e648a;fontSize=10;fontFamily=PingFang SC;labelBackgroundColor=none;exitX=0;exitY=0.5;entryX=1;entryY=0.5;" edge="1" parent="20" source="37" target="36">
+          <mxGeometry x="0" y="-14" relative="1" as="geometry">
+            <mxPoint as="offset"/>
           </mxGeometry>
         </mxCell>
-        <mxCell id="27" value="闭环：网站选页 → MangaWeaver 创作 → 主动发布成片 → 网站观看并定位原作" style="text;html=1;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=18;fontStyle=1;fontColor=#344560;fontFamily=PingFang SC;" vertex="1" parent="1">
-          <mxGeometry x="60" y="990" width="1300" height="40" as="geometry"/>
+
+        <!-- Right Side: External Content Providers -->
+        <mxCell id="40" value="&lt;b&gt;外部内容源&lt;/b&gt;&lt;br&gt;&lt;br&gt;资源站 VOD / 规则站&lt;br&gt;Bangumi 元数据与封面&lt;br&gt;哔哩 / 拷贝 / 腾讯漫画&lt;br&gt;&lt;br&gt;Java HTTP 经 ExternalHttpClients&lt;br&gt;+ ProviderResilienceGuard 隔离&lt;br&gt;（浏览器源例外：走 Playwright）" style="rounded=1;whiteSpace=wrap;html=1;arcSize=8;dashed=1;fillColor=#f7f8fa;strokeColor=#9aa4b2;fontColor=#3d4a5d;fontSize=12;fontFamily=PingFang SC;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="1480" y="366" width="220" height="240" as="geometry"/>
+        </mxCell>
+
+        <!-- Tier 3: Data, Messaging & Shared Storage (4 equal columns aligned to API/Worker) -->
+        <mxCell id="50" value="&lt;b&gt;SeaweedFS 3.96 / S3 存储&lt;/b&gt;&lt;br&gt;私有桶 · 原漫画 / 页图 / 视频 / 字幕&lt;br&gt;短期预签名直传直读 · Range / 304&lt;br&gt;节点本地仅留可重建缓存" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;size=14;fillColor=#edf6f1;strokeColor=#8eb29e;fontColor=#27493a;fontSize=12;fontFamily=PingFang SC;spacingTop=6;spacing=6;" vertex="1" parent="1">
+          <mxGeometry x="110" y="760" width="296" height="162" as="geometry"/>
+        </mxCell>
+        <mxCell id="51" value="&lt;b&gt;PostgreSQL 18（唯一事实）&lt;/b&gt;&lt;br&gt;pgvector · pg_trgm · Flyway V1–V42&lt;br&gt;业务表 · Session · search_documents&lt;br&gt;jobs · outbox_events · user_notifications&lt;br&gt;consumed_domain_events（消费幂等）" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;size=14;fillColor=#edf6f1;strokeColor=#8eb29e;fontColor=#27493a;fontSize=12;fontFamily=PingFang SC;spacingTop=6;spacing=6;" vertex="1" parent="1">
+          <mxGeometry x="438" y="760" width="296" height="162" as="geometry"/>
+        </mxCell>
+        <mxCell id="52" value="&lt;b&gt;RabbitMQ 4（通知非事实）&lt;/b&gt;&lt;br&gt;EX mangashelf.jobs → Q content.resolve/process/index&lt;br&gt;EX mangashelf.events → Q domain.search.sync&lt;br&gt;EX mangashelf.events → Q domain.notifications&lt;br&gt;RK cache.invalidate → 各 API 匿名队列&lt;br&gt;DLX mangashelf.jobs.dlx → Q content.dlq" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#fff6e3;strokeColor=#d4b775;fontColor=#6d5021;fontSize=11;fontFamily=PingFang SC;spacing=5;" vertex="1" parent="1">
+          <mxGeometry x="766" y="760" width="296" height="162" as="geometry"/>
+        </mxCell>
+        <mxCell id="53" value="&lt;b&gt;Redis 7（可选 · 256MB LRU）&lt;/b&gt;&lt;br&gt;共享元数据缓存 · 代理限流计数&lt;br&gt;定时同步三态互斥锁&lt;br&gt;故障显式降级，不存业务事实" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#fff2f0;strokeColor=#db9a94;fontColor=#6b2d29;fontSize=12;fontFamily=PingFang SC;spacing=6;" vertex="1" parent="1">
+          <mxGeometry x="1094" y="760" width="296" height="162" as="geometry"/>
+        </mxCell>
+
+        <!-- Tier 4: Java Worker Role & Python/FFmpeg Subprocess -->
+        <mxCell id="60" value="Java Worker 角色（--mangashelf.role=worker · HikariCP 默认 8 / 10s · 禁 Flyway · 与 API 共用同一 JAR）" style="swimlane;html=1;startSize=36;horizontal=1;rounded=1;arcSize=6;container=1;pointerEvents=0;collapsible=0;fillColor=#fff6e3;swimlaneFillColor=#fffdfa;strokeColor=#d4b775;fontColor=#6d5021;fontSize=16;fontStyle=1;fontFamily=PingFang SC;" vertex="1" parent="1">
+          <mxGeometry x="110" y="992" width="1280" height="276" as="geometry"/>
+        </mxCell>
+        <mxCell id="61" value="&lt;b&gt;任务执行与租约（@Profile(&quot;worker&quot;)）&lt;/b&gt;&lt;br&gt;JobConsumer / JobExecutor（resolve / process / index）&lt;br&gt;lease_token Fencing · 白名单重试 · 共享 Outbox/租约扫描" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#dfcda8;fontColor=#5a4d39;fontSize=12;fontFamily=PingFang SC;spacing=6;" vertex="1" parent="60">
+          <mxGeometry x="20" y="46" width="396" height="92" as="geometry"/>
+        </mxCell>
+        <mxCell id="62" value="&lt;b&gt;领域事件幂等消费者（@Profile(&quot;worker&quot;)）&lt;/b&gt;&lt;br&gt;SearchDocumentEventConsumer · NotificationEventConsumer&lt;br&gt;基于 consumed_domain_events 去重 + 实时权限隔离" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#dfcda8;fontColor=#5a4d39;fontSize=12;fontFamily=PingFang SC;spacing=6;" vertex="1" parent="60">
+          <mxGeometry x="442" y="46" width="396" height="92" as="geometry"/>
+        </mxCell>
+        <mxCell id="63" value="&lt;b&gt;定时同步调度（@Profile(&quot;worker&quot;)）&lt;/b&gt;&lt;br&gt;ScheduledSyncService · Redis 三态互斥锁防并发重入&lt;br&gt;sync:* 独立熔断桶，与在线流量隔离" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#dfcda8;fontColor=#5a4d39;fontSize=12;fontFamily=PingFang SC;spacing=6;" vertex="1" parent="60">
+          <mxGeometry x="864" y="46" width="396" height="92" as="geometry"/>
+        </mxCell>
+        <mxCell id="64" value="&lt;b&gt;固定 Python / FFmpeg 子进程&lt;/b&gt;（python -m processing.run --task &amp;lt;task.json&amp;gt; · stdout JSONL / result.json）&lt;br&gt;Worker 异步执行分页 / 媒体校验 / 外部剧集解析 / OCR（注：拷贝等浏览器漫画源搜索与页图当前仍可由 API 直接拉起）&lt;br&gt;凭据隔离：清理继承环境，严禁持有 DB / S3 管理员 / MangaShelf 站内会话凭据（第三方受限浏览器源登录态暂通过任务参数传入）" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#f6f5f1;strokeColor=#cfc3b0;fontColor=#5a4d39;fontSize=12;fontFamily=PingFang SC;spacing=6;" vertex="1" parent="60">
+          <mxGeometry x="20" y="172" width="1240" height="86" as="geometry"/>
+        </mxCell>
+        <mxCell id="601" value="JSON 清单 / JSONL" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endSize=5;strokeColor=#b8aa8c;fontSize=11;fontColor=#7f6f54;fontFamily=PingFang SC;labelBackgroundColor=#fffdfa;exitX=0.5;exitY=1;entryX=0.17;entryY=0;" edge="1" parent="60" source="61" target="64">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+
+        <!-- Tier 1 -> Tier 2 Edges -->
+        <mxCell id="71" value="HTTPS · Session / CSRF" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#8191ad;fontColor=#53627d;fontSize=12;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.2266;entryY=0;" edge="1" parent="1" source="11" target="20">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="72" value="sitemap / 预渲染" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#6ca5b5;fontColor=#2d6978;fontSize=12;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5703;entryY=0;" edge="1" parent="1" source="12" target="20">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="73" value="HTTPS · 限权 Token" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#9b88b8;fontColor=#6a5685;fontSize=12;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.8438;entryY=0;" edge="1" parent="1" source="13" target="20">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+
+        <!-- Tier 2 -> Tier 3 Edges (4 straight vertical lines) -->
+        <mxCell id="74" value="核验 / 预签名授权" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#7aa38e;fontColor=#3d6b54;fontSize=12;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=0.1156;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="20" target="50">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="75" value="SQL 事务 / Outbox" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#7aa38e;fontColor=#3d6b54;fontSize=12;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=0.3719;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="20" target="51">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="76" value="派发 / 事件 / L1 广播" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;startArrow=block;endArrow=block;strokeColor=#b99a58;fontColor=#7f632e;fontSize=12;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=0.6281;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="20" target="52">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="77" value="共享缓存 / 限流" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;startArrow=block;endArrow=block;strokeColor=#cc817a;fontColor=#873d37;fontSize=12;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=0.8844;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="20" target="53">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+
+        <!-- Tier 3 <-> Tier 4 Edges (4 straight vertical lines) -->
+        <mxCell id="78" value="读取输入 / 上传产物" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;startArrow=block;endArrow=block;strokeColor=#7aa38e;fontColor=#3d6b54;fontSize=12;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.1156;entryY=0;" edge="1" parent="1" source="50" target="60">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="79" value="租约 / 结果 / 消费去重" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;startArrow=block;endArrow=block;strokeColor=#7aa38e;fontColor=#3d6b54;fontSize=12;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.3719;entryY=0;" edge="1" parent="1" source="51" target="60">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="80" value="消费通知 / ACK / DLQ" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#b99a58;fontColor=#7f632e;fontSize=12;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.6281;entryY=0;" edge="1" parent="1" source="52" target="60">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="81" value="定时同步三态互斥锁" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;startArrow=block;endArrow=block;strokeColor=#cc817a;fontColor=#873d37;fontSize=12;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.8844;entryY=0;" edge="1" parent="1" source="53" target="60">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+
+        <!-- Outer Left Planar Edge: Clients <-> S3 Direct Media -->
+        <mxCell id="82" value="媒体直传 / 直读&lt;br&gt;（预签名 S3）" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;startArrow=block;endArrow=block;dashed=1;strokeColor=#7aa38e;fontColor=#3d6b54;fontSize=12;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="10" target="50">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="52" y="157"/>
+              <mxPoint x="52" y="841"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- Right Planar Edges: API & Worker -> External Content Providers -->
+        <mxCell id="83" value="live 回源" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#8a96a8;fontColor=#515e73;fontSize=12;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="20" target="40">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="84" value="sync:* 后台同步" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#b99a58;fontColor=#7f632e;fontSize=12;fontFamily=PingFang SC;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0.5;entryY=1;" edge="1" parent="1" source="60" target="40">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1590" y="1130"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- Footer Principle Banner -->
+        <mxCell id="90" value="核心约束：数据库任务记录是事实，队列只是通知 · 零跨模块 Repository / 零模块循环 / 零裸 HttpClient（ArchUnit 10/10）· 创作闭环：选页 → MangaWeaver → 成片回传 → 观看溯源" style="text;html=1;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#344560;fontFamily=PingFang SC;" vertex="1" parent="1">
+          <mxGeometry x="110" y="1286" width="1590" height="36" as="geometry"/>
         </mxCell>
       </root>
     </mxGraphModel>

@@ -1,6 +1,6 @@
 # MangaShelf 分布式演进与功能收敛方案
 
-- 状态：草案，未实现
+- 状态：部分已落地（单机双 API / 双 Worker 演练与 Wave 1–4 后端架构治理已完成；浏览器漫画源解析仍部分由 API 触发，跨机部署与基础设施高可用仍为规划，未实测；详见第 11 节）
 - 审查基线：`main` `cb5b627`（2026-11-12）
 - 设计依据：[DESIGN.md](DESIGN.md) 第 6、11、15、20 节
 - 目标图：[distributed-evolution.drawio](distributed-evolution.drawio) / [distributed-evolution.png](distributed-evolution.png)
@@ -449,4 +449,39 @@ K3s 小集群可以让三台 server 同时承载业务，但需要为控制平�
 | 5 | 多实例部署验证 | 第 5 节验收 + 9.4 步骤 | 1–4 |
 
 **2026-11-13 实施注记**：变更 2 按"先小后大"拆成两批。已建 `unify-progress-conflict-and-search`（搜索模式与筛选修复、四类进度统一版本冲突语义）；剩余 4.4（收藏/历史/续看三分离、浏览态播放进度、时刻表去物化、播放页合并）作为下一个变更 `separate-favorites-and-history`。变更 1 `retire-legacy-implementations` 已完成并提交。
+
+## 11. 2026-12-03 现状对齐：已落地能力与未实施边界
+
+本节按实测结果同步截至 `2026-12-03`（Wave 4 完成后，Flyway `V42`、Java 25 / Spring Boot `4.1.2`、全量 `218/218` 后端测试通过）的真实状态；第 1–10 节作为原始规划基线保留不倒改。
+
+### 11.1 已落地并经实测的能力
+
+| 对应章节 | 能力范围 | 落地与验证证据 |
+| --- | --- | --- |
+| 第 4.1 / 4.2 节 | 旧实现退役与外部漫画入口收口 | `retire-legacy-implementations`、`mobile-nav-genre-remove-mangadex`（验证见 [retire-legacy-implementations.md](validation/retire-legacy-implementations.md)） |
+| 第 4.4 节 | 收藏/历史/续看三分离、四类进度统一版本冲突、搜索筛选修复、时刻表去物化 | `unify-progress-conflict-and-search`、`separate-favorites-and-history`（验证见 [unify-progress-conflict-and-search.md](validation/unify-progress-conflict-and-search.md)、[separate-favorites-and-history.md](validation/separate-favorites-and-history.md)） |
+| 第 3 节 / 3.1 | 任务租约 Fencing、Outbox 互斥派发与退避、三队列拆分（`content.resolve` / `process` / `index`）与 `content.dlq` 毒消息隔离 | `harden-job-lease-and-routing`、`harden-reliable-jobs-and-fault-injection`（验证见 [harden-reliable-jobs-and-fault-injection.md](validation/harden-reliable-jobs-and-fault-injection.md)） |
+| 第 2.2 节 | Redis 7（`redis:7-alpine`，256MB `allkeys-lru`）可选共享缓存、图片代理限流计数与故障显式降级；Session 维持 Spring Session JDBC | `redis-shared-cache-and-storage`（验证见 [redis-shared-cache-and-storage.md](validation/redis-shared-cache-and-storage.md)） |
+| 第 5 节（第一阶段部分） | 单机双 API、双 Worker 演练已通过：根 `compose.yaml` 定义 `migrate` 一次性迁移步骤与 `worker` 服务，`deploy/compose.multi.yaml` 叠加第二个 API 副本 `api-2`（双 Worker 需通过 `--scale worker=2` 显式扩容），共享 PG/RabbitMQ/Redis/SeaweedFS；跨实例会话、进度与 SSE `Last-Event-ID` 补读已验证 | `multi-instance-deployment`（验证见 [multi-instance-deployment.md](validation/multi-instance-deployment.md)） |
+| 模块化单体与运行态治理（Wave 1–4 增量） | ① 11 个顶层模块严格 DAG + `external` 四子包分层（`provider`/`anime`/`manga`/`discovery`）+ 独立 `seo` + ArchUnit 10/10 零例外门禁；② 通用领域事件 Outbox（`V41`）驱动 `domain.search.sync` 增量检索与 `domain.notifications` 追更通知（`V42`）；③ L1 热点缓存经 RabbitMQ `cache.invalidate` 跨实例广播失效；④ 分角色 HikariCP 预算（`api=16/3s`、`worker=8/10s`）、Redis 定时同步三态互斥锁与 Java 25 虚拟线程可配置开关；⑤ 统一 `ExternalHttpClients` 与外部源 Java HTTP 调用的 `live`/`sync:*` 隔离熔断（浏览器解析路径例外，见 11.2） | 见 [ADR-001](adr/ADR-001-modular-monolith-and-ownership.md)、[ADR-002](adr/ADR-002-role-pools-and-virtual-threads.md) 及 [unify-external-http-clients-and-resilience.md](validation/unify-external-http-clients-and-resilience.md)、[decompose-external-modules-and-seo.md](validation/decompose-external-modules-and-seo.md) |
+
+### 11.2 仍未实施 / 延后边界（不得误作已实现）
+
+- **浏览器解析全面移入 Worker 与熔断边界（第 4.3 / 5 节第一阶段）**：异步外部剧集解析已由 Worker 执行，但外部漫画浏览器源（如拷贝漫画搜索与受限章节页图）仍可在 API 进程经 `MangaSourceController` → `CopyMangaBrowserSource` / `MangaBrowserResolveService` 直接调用 Python/Playwright 子进程，尚未全部异步化下沉至 Worker；该浏览器路径由 Python/Playwright 直接发起外部请求，绕过 Java 侧 `ExternalHttpClients` 与 `ProviderResilienceGuard`；
+- **第三方浏览器源登录态传递差异**：`PythonTaskRunner` 会清理继承环境，Python 子进程严禁且不持有数据库、S3 管理员或 MangaShelf 站内用户会话凭据；但为支持拷贝漫画等受限第三方站点，现行实现仍会通过任务参数向 `processing/tasks/manga_resolve.py` 传入第三方站点 Cookie 或 `storage_state` 路径，这是当前实现与工程安全约定之间的已知待收口差异；
+- **第二阶段跨机器部署（第 5 / 9.2–9.4 节）**：尚未进行两机/三机私网跨机实测，独立高可用负载均衡入口与按镜像 digest 分节点发布清单仍为设计规划；
+- **第三阶段基础设施高可用（第 5 / 9.5–9.7 节）**：PostgreSQL 故障切换、Redis Sentinel/Cluster、RabbitMQ Quorum 队列、对象存储多节点冗余与 Kubernetes / K3s 迁移均未实施；
+- **SSE Redis Pub/Sub 唤醒（第 2.2 / 2.3 节）**：`JobEventsStream` 已支持数据库 `Last-Event-ID` 补读，前端仍使用 HTTP 轮询，未接入 Redis Pub/Sub 实时唤醒；
+- **外部漫画页图全量迁入共享 S3（第 2.3 节）**：站内上传作品与动画已 100% 走 SeaweedFS S3 直传/直读，哔哩 HTTP 阅读页图在多实例演练中通过共享卷 `bilibili-http-cache` 复用，尚未统一迁移至 S3 对象桶；
+- **多实例全局上游限流**：`ProviderResilienceGuard` 的并发配额与断路状态当前为单实例内存态（保障单节点快速失败与在线/后台隔离）；跨实例全局限流仅覆盖代理分钟级计数，若后续扩展多副本需全源全局限流可在 Redis 侧叠加令牌桶。
+
+### 11.3 第 8 节历史代码路径现行对照（Wave 4-B 迁移后）
+
+第 8 节审查基线保留 `cb5b627` 时的历史路径；Wave 1–4 演进后，部分文件已归位至新包：
+- `external/ExternalCatalogService.java` → `external/anime/ExternalCatalogService.java`
+- `external/manga/BilibiliReaderService.java` → `external/provider/BilibiliReaderService.java`
+- `external/manga/MangaBrowserResolveService.java` → `external/provider/MangaBrowserResolveService.java`
+- `external/manga/MangaMatcher.java` → `external/provider/MangaMatcher.java`
+- `ingestion/ChapterParseHandler.java` → `catalog/ChapterParseHandler.java`（Wave 1-A 归位业务域）
+- `web/src/pages/Shelf.tsx` → 已合并退役至 `web/src/pages/Me.tsx`（个人收藏与历史入口，路由见 `web/src/App.tsx`）
 
