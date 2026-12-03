@@ -25,6 +25,7 @@ public class RabbitTopologyConfig {
     public static final String JOBS_EXCHANGE = "mangashelf.jobs";
     public static final String JOBS_DLX = "mangashelf.jobs.dlx";
     public static final String EVENTS_EXCHANGE = "mangashelf.events";
+    public static final String ROUTING_CACHE_INVALIDATE = "cache.invalidate";
     public static final String QUEUE_CONTENT_PROCESS = "content.process";
     public static final String QUEUE_CONTENT_RESOLVE = "content.resolve";
     public static final String QUEUE_CONTENT_INDEX = "content.index";

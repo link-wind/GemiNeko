@@ -2,6 +2,7 @@ package com.mangashelf.external.manga;
 
 import com.mangashelf.config.ApiException;
 import com.mangashelf.config.HotspotCache;
+import com.mangashelf.external.HotspotCacheKeys;
 import com.mangashelf.identity.AuthUser;
 import com.mangashelf.identity.CurrentUser;
 import com.mangashelf.identity.OptionalAuthUser;
@@ -129,7 +130,7 @@ public class MangaCatalogController {
                         it.tags(), it.episodeCount(), it.rating(), it.region(), it.sourceCount()))
                 .toList();
         if (hotspotCache != null) {
-            return hotspotCache.getOrLoad("manga_editor_picks", "manga-editor-picks:" + size,
+            return hotspotCache.getOrLoad("manga_editor_picks", HotspotCacheKeys.MANGA_EDITOR_PICKS + size,
                     java.time.Duration.ofMinutes(2), loader);
         }
         return loader.get();

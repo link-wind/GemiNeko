@@ -227,7 +227,7 @@ public class BangumiService {
                 n++;
             }
         }
-        hotspotCache.invalidate("calendar");
+        hotspotCache.invalidatePrefix(HotspotCacheKeys.CALENDAR);
         warmCalendarCoversAsync();
         return n;
     }
@@ -488,7 +488,9 @@ public class BangumiService {
                 }
             }
         }
-        hotspotCache.invalidate("calendar");
+        hotspotCache.invalidatePrefix(HotspotCacheKeys.CALENDAR);
+        hotspotCache.invalidatePrefix(HotspotCacheKeys.CATALOG);
+        hotspotCache.invalidate(HotspotCacheKeys.ANIME_TOP_GENRES);
         return new MatchStats(updates.size(), viaSearch);
     }
 
@@ -531,12 +533,12 @@ public class BangumiService {
 
     public List<CalendarEntry> calendar(String season) {
         String key = (season == null || season.isBlank()) ? "current" : season.trim();
-        return hotspotCache.getOrLoad("calendar", "calendar:" + key, Duration.ofSeconds(60),
+        return hotspotCache.getOrLoad("calendar", HotspotCacheKeys.CALENDAR + ":" + key, Duration.ofSeconds(60),
                 () -> repo.findCalendarEntries(key));
     }
 
     public List<SeasonOption> calendarSeasons() {
-        return hotspotCache.getOrLoad("calendar", "calendar_seasons", Duration.ofMinutes(5), () -> {
+        return hotspotCache.getOrLoad("calendar", HotspotCacheKeys.CALENDAR + "_seasons", Duration.ofMinutes(5), () -> {
             List<SeasonOption> options = new ArrayList<>();
             options.add(new SeasonOption("current", "本季新番"));
             List<SeasonOption> quarters = repo.listCalendarQuarters();
@@ -581,8 +583,9 @@ public class BangumiService {
         }
         int timedUpdated = syncAirTimesFromBangumiDataQuietly();
         if (enriched > 0 || timedUpdated > 0) {
-            hotspotCache.invalidate("calendar");
-            hotspotCache.invalidate("catalog_genres");
+            hotspotCache.invalidatePrefix(HotspotCacheKeys.CALENDAR);
+            hotspotCache.invalidatePrefix(HotspotCacheKeys.CATALOG);
+            hotspotCache.invalidate(HotspotCacheKeys.ANIME_TOP_GENRES);
         }
         return new EnrichStats(subjectIds.size(), enriched, failed);
     }
@@ -624,7 +627,7 @@ public class BangumiService {
         }
         if (!batch.isEmpty()) {
             repo.batchUpdateAirTimes(batch);
-            hotspotCache.invalidate("calendar");
+            hotspotCache.invalidatePrefix(HotspotCacheKeys.CALENDAR);
             log.info("bangumi-data air_time synced for {}/{} subjects", batch.size(), existingIds.size());
         }
         return batch.size();
@@ -699,7 +702,8 @@ public class BangumiService {
                     repo.updateSubjectBroadcastMeta(best.subjectId(), v0);
                 }
                 catalogItems.linkSubject(itemId, best.subjectId());
-                hotspotCache.invalidate("catalog_page");
+                hotspotCache.invalidatePrefix(HotspotCacheKeys.CATALOG);
+                hotspotCache.invalidate(HotspotCacheKeys.ANIME_TOP_GENRES);
                 return new OnDemandEnrichResult(best.subjectId(), null);
             }
         } catch (Exception e) {
@@ -713,7 +717,7 @@ public class BangumiService {
                 if (coverCache != null) {
                     coverCache.evict("catalog", itemId.toString());
                 }
-                hotspotCache.invalidate("catalog_page");
+                hotspotCache.invalidatePrefix(HotspotCacheKeys.CATALOG);
                 return new OnDemandEnrichResult(null, media.coverExtraLarge());
             }
         } catch (Exception e) {
@@ -786,9 +790,9 @@ public class BangumiService {
         }
 
         if (bannersFilled > 0 || catalogLinkedBangumi > 0 || catalogFilledHdCover > 0) {
-            hotspotCache.invalidate("calendar");
-            hotspotCache.invalidate("catalog_page");
-            hotspotCache.invalidate("catalog_genres");
+            hotspotCache.invalidatePrefix(HotspotCacheKeys.CALENDAR);
+            hotspotCache.invalidatePrefix(HotspotCacheKeys.CATALOG);
+            hotspotCache.invalidate(HotspotCacheKeys.ANIME_TOP_GENRES);
         }
         return new HdEnrichStats(bannersChecked, bannersFilled, catalogChecked,
                 catalogLinkedBangumi, catalogFilledHdCover);

@@ -2,12 +2,18 @@ package com.mangashelf.external;
 
 import com.mangashelf.catalog.CatalogService;
 import com.mangashelf.config.ApiException;
+import com.mangashelf.config.ProviderResilienceGuard;
 import com.mangashelf.identity.CurrentUser;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** 外部集业务（DESIGN 17.2 模式：来源 ID 回链；所有者显式绑定）。 */
 @Service
@@ -20,17 +26,37 @@ public class ExternalService {
     private final DanmakuRepository danmaku;
     private final com.mangashelf.config.MangaShelfProperties props;
 
+    private final ProviderResilienceGuard resilience;
+
+    @Autowired
+    public ExternalService(ExternalRepository externals, CatalogService catalog,
+                           RuleEngine ruleEngine,
+                           com.mangashelf.ingestion.JobCreationService jobCreation,
+                           DanmakuRepository danmaku, com.mangashelf.config.MangaShelfProperties props,
+                           ObjectProvider<ProviderResilienceGuard> resilience) {
+        this(externals, catalog, ruleEngine, jobCreation, danmaku, props, resilience.getIfAvailable());
+    }
+
     public ExternalService(ExternalRepository externals, CatalogService catalog,
                            RuleEngine ruleEngine,
                            com.mangashelf.ingestion.JobCreationService jobCreation,
                            DanmakuRepository danmaku,
                            com.mangashelf.config.MangaShelfProperties props) {
+        this(externals, catalog, ruleEngine, jobCreation, danmaku, props, (ProviderResilienceGuard) null);
+    }
+
+    ExternalService(ExternalRepository externals, CatalogService catalog,
+                    RuleEngine ruleEngine, com.mangashelf.ingestion.JobCreationService jobCreation,
+                    DanmakuRepository danmaku, com.mangashelf.config.MangaShelfProperties props,
+                    ProviderResilienceGuard resilience) {
         this.externals = externals;
         this.catalog = catalog;
         this.ruleEngine = ruleEngine;
         this.jobCreation = jobCreation;
         this.danmaku = danmaku;
         this.props = props;
+        this.resilience = resilience;
+        Arrays.setAll(fastResolveLocks, index -> new ReentrantLock());
     }
 
     // ── 规则源 ──
@@ -282,7 +308,7 @@ public class ExternalService {
 
     private static final int RESOLVE_LIMIT_PER_MINUTE = 30;
     private final java.util.Map<UUID, java.util.ArrayDeque<Long>> resolveWindows = new java.util.concurrent.ConcurrentHashMap<>();
-    private final java.util.Map<UUID, Object> fastResolveLocks = new java.util.concurrent.ConcurrentHashMap<>();
+    private final ReentrantLock[] fastResolveLocks = new ReentrantLock[128];
 
     /** 解析限流：防止公开部署时被当作免费解析接口（每用户 30 次/分钟，含预热）。 */
     private void checkResolveRate(CurrentUser user) {
@@ -316,23 +342,35 @@ public class ExternalService {
         }
 
         // 3. 标准 MacCMS 播放页（如 7sefun 七色B线）在 API 层同步秒解，省去 Outbox/MQ/Python 开销
-        Object lock = fastResolveLocks.computeIfAbsent(episodeId, k -> new Object());
-        synchronized (lock) {
-            ExternalEpisode refreshed = externals.findEpisode(episodeId).orElse(episode);
-            ResolveStatus afterLock = statusOf(refreshed);
-            if (afterLock.playUrl() != null) {
-                return afterLock;
+        long deadline = System.nanoTime() + FastPlaybackResolver.FAST_TIMEOUT.toNanos();
+        ReentrantLock lock = fastResolveLocks[Math.floorMod(episodeId.hashCode(), fastResolveLocks.length)];
+        long remainingNanos = deadline - System.nanoTime();
+        try {
+            if (remainingNanos > 0 && lock.tryLock(remainingNanos, TimeUnit.NANOSECONDS)) {
+                try {
+                    ExternalEpisode refreshed = externals.findEpisode(episodeId).orElse(episode);
+                    ResolveStatus afterLock = statusOf(refreshed);
+                    if (afterLock.playUrl() != null) {
+                        return afterLock;
+                    }
+                    ExternalSource source = externals.findSource(refreshed.sourceId()).orElse(null);
+                    String referer = source != null ? source.baseUrl() : null;
+                    String cookie = source != null ? source.cookie() : null;
+                    String providerKey = FastPlaybackResolver.providerKey(refreshed.episodeUrl());
+                    var fast = FastPlaybackResolver.tryResolveMacCms(
+                            refreshed.episodeUrl(), referer, cookie, deadline, resilience, providerKey);
+                    if (fast.isPresent()) {
+                        var media = fast.get();
+                        externals.markResolved(refreshed.id(), media.playUrl(), media.playKind());
+                        return new ResolveStatus(null, "SUCCEEDED", media.playUrl(), media.playKind(),
+                                java.time.Instant.now(), null, null);
+                    }
+                } finally {
+                    lock.unlock();
+                }
             }
-            ExternalSource source = externals.findSource(refreshed.sourceId()).orElse(null);
-            String referer = source != null ? source.baseUrl() : null;
-            String cookie = source != null ? source.cookie() : null;
-            var fast = FastPlaybackResolver.tryResolveMacCms(refreshed.episodeUrl(), referer, cookie);
-            if (fast.isPresent()) {
-                var media = fast.get();
-                externals.markResolved(refreshed.id(), media.playUrl(), media.playKind());
-                return new ResolveStatus(null, "SUCCEEDED", media.playUrl(), media.playKind(),
-                        java.time.Instant.now(), null, null);
-            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
 
         // 4. 其余复杂页面回落至异步 Worker + Playwright 嗅探

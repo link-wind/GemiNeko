@@ -154,12 +154,12 @@ public class ExternalCatalogService {
         boolean hasQuery = q != null && !q.isBlank();
         String effectiveSort = (sort == null || sort.isBlank()) ? "recommended" : sort.trim().toLowerCase();
         boolean useLegacyCursor = cursor != null && !cursor.isBlank() && page == null && "updated".equals(effectiveSort);
-        String countKey = "catalog-count:" + sourceId + ":" + categoryId + ":" + region + ":" + status + ":"
+        String countKey = HotspotCacheKeys.CATALOG + "count:" + sourceId + ":" + categoryId + ":" + region + ":" + status + ":"
                 + genre + ":" + season + ":" + year + ":" + (hasQuery ? q.trim() : "");
 
         int currentPage = Math.max(page == null ? 1 : page, 1);
         if (!hasQuery && !useLegacyCursor && currentPage == 1) {
-            String pageKey = "catalog-page:" + effectiveSort + ":" + effectiveLimit + ":" + sourceId + ":"
+            String pageKey = HotspotCacheKeys.CATALOG + "page:" + effectiveSort + ":" + effectiveLimit + ":" + sourceId + ":"
                     + categoryId + ":" + region + ":" + status + ":" + genre + ":" + season + ":" + year;
             return hotspotCache.getOrLoad("catalog_page", pageKey, Duration.ofSeconds(30), () -> {
                 List<ExternalCatalogItem> items = rewriteCovers(catalogItems.page(sourceId, categoryId, null, status,
@@ -197,7 +197,7 @@ public class ExternalCatalogService {
     }
 
     public List<ExternalCatalogRepository.GenreStat> listGenres() {
-        return hotspotCache.getOrLoad("catalog_genres", "anime-top-genres", Duration.ofMinutes(5),
+        return hotspotCache.getOrLoad("catalog_genres", HotspotCacheKeys.ANIME_TOP_GENRES, Duration.ofMinutes(5),
                 () -> catalogItems.topGenres(24));
     }
 

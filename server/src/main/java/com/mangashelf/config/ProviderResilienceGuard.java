@@ -47,6 +47,13 @@ public class ProviderResilienceGuard {
         T get() throws Exception;
     }
 
+    /** 调用方本地总预算耗尽（如等锁后剩余预算不足），不归咎为上游源故障、不触发断路。 */
+    public static final class CallerBudgetExceededException extends Exception {
+        public CallerBudgetExceededException(String message) {
+            super(message);
+        }
+    }
+
     private final MeterRegistry registry;
     private final boolean enabled;
     private final int maxConcurrencyPerProvider;
@@ -85,6 +92,12 @@ public class ProviderResilienceGuard {
 
     /** 执行受保护的外部源调用（透传原始受检异常）。 */
     public <T> T execute(String provider, String operation, CheckedSupplier<T> action) throws Exception {
+        return execute(provider, operation, Duration.ofMillis(acquireTimeoutMs), action);
+    }
+
+    /** 调用方可缩短并发配额等待时间，零表示立即尝试。 */
+    public <T> T execute(String provider, String operation, Duration maxAcquireWait,
+                         CheckedSupplier<T> action) throws Exception {
         String p = normalize(provider);
         String op = normalize(operation);
         long startNs = System.nanoTime();
@@ -111,7 +124,8 @@ public class ProviderResilienceGuard {
 
         boolean acquired;
         try {
-            acquired = state.permits.tryAcquire(acquireTimeoutMs, TimeUnit.MILLISECONDS);
+            long waitNanos = Math.min(TimeUnit.MILLISECONDS.toNanos(acquireTimeoutMs), maxAcquireWait.toNanos());
+            acquired = state.permits.tryAcquire(waitNanos, TimeUnit.NANOSECONDS);
         } catch (InterruptedException ie) {
             state.abortProbeIfNeeded(isHalfOpenProbe);
             Thread.currentThread().interrupt();
@@ -191,6 +205,7 @@ public class ProviderResilienceGuard {
     }
 
     private static boolean countsAsUpstreamFailure(Exception e) {
+        if (e instanceof InterruptedException || e instanceof CallerBudgetExceededException) return false;
         if (e instanceof ApiException api) {
             return api.getStatus() >= 500;
         }
@@ -198,6 +213,8 @@ public class ProviderResilienceGuard {
     }
 
     private static String classifyOutcome(Exception e) {
+        if (e instanceof InterruptedException) return "interrupted";
+        if (e instanceof CallerBudgetExceededException) return "budget_exhausted";
         if (e instanceof ProviderUnavailableException pue) {
             return pue.getReason().toLowerCase();
         }

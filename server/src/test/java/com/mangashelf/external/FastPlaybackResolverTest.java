@@ -1,5 +1,6 @@
 package com.mangashelf.external;
 
+import com.mangashelf.config.ProviderResilienceGuard;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 
@@ -11,6 +12,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -94,6 +96,157 @@ class FastPlaybackResolverTest {
             release.countDown();
             server.stop(0);
         }
+    }
+
+    @Test
+    void headAndPageUpstreamErrorsOpenCircuitWithoutAnotherHttpRequest() throws Exception {
+        var guard = new ProviderResilienceGuard(null, true, 1, 2, 30, 1500);
+        var requests = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        String base = "http://127.0.0.1:" + server.getAddress().getPort();
+        server.createContext("/head-failure", exchange -> {
+            try (exchange) {
+                requests.incrementAndGet();
+                byte[] body = ("<script>player_aaaa={\"url\":\"" + base + "/video.mp4\"}</script>")
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        for (String path : new String[]{"/video.mp4", "/page-failure"}) {
+            server.createContext(path, exchange -> {
+                try (exchange) {
+                    requests.incrementAndGet();
+                    exchange.sendResponseHeaders(503, -1);
+                }
+            });
+        }
+        server.start();
+        try {
+            String provider = FastPlaybackResolver.providerKey(base);
+            assertEquals("playback:127.0.0.1", provider);
+            for (String path : new String[]{"/head-failure", "/page-failure"}) {
+                assertTrue(FastPlaybackResolver.tryResolveMacCms(base + path, null, null,
+                        System.nanoTime() + Duration.ofSeconds(2).toNanos(), guard, provider).isEmpty());
+            }
+            assertEquals(ProviderResilienceGuard.CircuitState.OPEN, guard.circuitState(provider));
+            assertEquals(3, requests.get());
+            assertTimeout(Duration.ofMillis(500), () -> assertTrue(FastPlaybackResolver.tryResolveMacCms(
+                    base + "/page-failure", null, null, System.nanoTime() + Duration.ofSeconds(6).toNanos(),
+                    guard, provider).isEmpty()));
+            assertEquals(3, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void shortCallerBudgetTimeoutDoesNotTripHealthyProviderCircuit() throws Exception {
+        var registry = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        var meteredGuard = createGuard(registry, 4, 2, 30);
+        String finalMp4 = "https://cdn.example.com/healthy/ep1.mp4";
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(java.util.concurrent.Executors.newFixedThreadPool(4));
+        String base = "http://127.0.0.1:" + server.getAddress().getPort();
+        server.createContext("/healthy", exchange -> {
+            try (exchange) {
+                Thread.sleep(80);
+                String localTarget = base + "/d/ep1.mp4";
+                byte[] body = ("<script>player_aaaa={\"url\":\"" + localTarget + "\"}</script>")
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        server.createContext("/d/ep1.mp4", exchange -> {
+            try (exchange) {
+                exchange.getResponseHeaders().add("Location", finalMp4);
+                exchange.sendResponseHeaders(302, -1);
+            }
+        });
+        server.start();
+        try {
+            String provider = FastPlaybackResolver.providerKey(base);
+            for (int i = 0; i < 4; i++) {
+                assertTrue(FastPlaybackResolver.tryResolveMacCms(base + "/healthy", null, null,
+                        System.nanoTime() + Duration.ofMillis(25).toNanos(), meteredGuard, provider).isEmpty());
+            }
+            assertEquals(com.mangashelf.config.ProviderResilienceGuard.CircuitState.CLOSED,
+                    meteredGuard.circuitState(provider), "短剩余总预算超时不得误熔断健康源");
+            assertEquals(4.0, registry.get("mangashelf.provider.calls.total")
+                    .tag("provider", provider).tag("outcome", "budget_exhausted").counter().count());
+
+            var normal = FastPlaybackResolver.tryResolveMacCms(base + "/healthy", null, null,
+                    System.nanoTime() + Duration.ofSeconds(5).toNanos(), meteredGuard, provider);
+            assertTrue(normal.isPresent());
+            assertEquals(finalMp4, normal.get().playUrl());
+        } finally {
+            server.stop(0);
+            ((java.util.concurrent.ExecutorService) server.getExecutor()).shutdownNow();
+        }
+    }
+
+    @Test
+    void halfOpen403And429DoNotFalselyCloseCircuit() throws Exception {
+        var statusToReturn = new java.util.concurrent.atomic.AtomicInteger(503);
+        var clock = new java.util.concurrent.atomic.AtomicLong(1_000_000L);
+        var fixedClock = new java.time.Clock() {
+            @Override public java.time.ZoneId getZone() { return java.time.ZoneOffset.UTC; }
+            @Override public java.time.Clock withZone(java.time.ZoneId zone) { return this; }
+            @Override public Instant instant() { return Instant.ofEpochMilli(clock.get()); }
+        };
+        var ctor = com.mangashelf.config.ProviderResilienceGuard.class.getDeclaredConstructor(
+                io.micrometer.core.instrument.MeterRegistry.class, boolean.class, int.class, int.class,
+                Duration.class, Duration.class, java.time.Clock.class);
+        ctor.setAccessible(true);
+        var guard = ctor.newInstance(null, true, 4, 1, Duration.ofSeconds(10), Duration.ofMillis(500), fixedClock);
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        String base = "http://127.0.0.1:" + server.getAddress().getPort();
+        server.createContext("/ep", exchange -> {
+            try (exchange) {
+                exchange.sendResponseHeaders(statusToReturn.get(), -1);
+            }
+        });
+        server.start();
+        try {
+            String provider = FastPlaybackResolver.providerKey(base);
+            // 1. 503 触发熔断 OPEN
+            assertTrue(FastPlaybackResolver.tryResolveMacCms(base + "/ep", null, null,
+                    System.nanoTime() + Duration.ofSeconds(2).toNanos(), guard, provider).isEmpty());
+            assertEquals(com.mangashelf.config.ProviderResilienceGuard.CircuitState.OPEN, guard.circuitState(provider));
+
+            // 2. 冷却后进入 HALF_OPEN，返回 403 不应错误关闭断路器
+            clock.addAndGet(10_001L);
+            assertEquals(com.mangashelf.config.ProviderResilienceGuard.CircuitState.HALF_OPEN, guard.circuitState(provider));
+            statusToReturn.set(403);
+            assertTrue(FastPlaybackResolver.tryResolveMacCms(base + "/ep", null, null,
+                    System.nanoTime() + Duration.ofSeconds(2).toNanos(), guard, provider).isEmpty());
+            assertEquals(com.mangashelf.config.ProviderResilienceGuard.CircuitState.HALF_OPEN, guard.circuitState(provider),
+                    "半开探针收到 403 不应误判成功关闭断路器");
+
+            // 3. 半开探针收到 429（上游限流）应重新熔断 OPEN
+            statusToReturn.set(429);
+            assertTrue(FastPlaybackResolver.tryResolveMacCms(base + "/ep", null, null,
+                    System.nanoTime() + Duration.ofSeconds(2).toNanos(), guard, provider).isEmpty());
+            assertEquals(com.mangashelf.config.ProviderResilienceGuard.CircuitState.OPEN, guard.circuitState(provider),
+                    "半开探针收到 429 应重新熔断");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static com.mangashelf.config.ProviderResilienceGuard createGuard(
+            io.micrometer.core.instrument.MeterRegistry registry, int maxConc, int threshold, long openSeconds)
+            throws Exception {
+        var ctor = com.mangashelf.config.ProviderResilienceGuard.class.getDeclaredConstructor(
+                io.micrometer.core.instrument.MeterRegistry.class, boolean.class, int.class, int.class,
+                Duration.class, Duration.class, java.time.Clock.class);
+        ctor.setAccessible(true);
+        return ctor.newInstance(registry, true, maxConc, threshold,
+                Duration.ofSeconds(openSeconds), Duration.ofMillis(500), java.time.Clock.systemUTC());
     }
 
     @Test

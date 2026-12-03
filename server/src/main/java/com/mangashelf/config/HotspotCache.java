@@ -2,11 +2,15 @@ package com.mangashelf.config;
 
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
@@ -20,7 +24,7 @@ import java.util.function.Supplier;
 @Component
 public class HotspotCache {
 
-    private static final int DEFAULT_MAX_ENTRIES = 256;
+    private static final Logger log = LoggerFactory.getLogger(HotspotCache.class);
 
     private record Entry(Object value, long expiresAtNanos) {
         boolean alive(long now) {
@@ -31,21 +35,38 @@ public class HotspotCache {
     private final boolean enabled;
     private final int maxEntries;
     private final MeterRegistry registry;
+    private final HotspotCacheBroadcaster broadcaster;
+    private final String instanceId = UUID.randomUUID().toString();
     private final ConcurrentHashMap<String, Entry> store = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, CompletableFuture<Object>> inflight = new ConcurrentHashMap<>();
+    private final Object mutationLock = new Object();
 
     @Autowired
     public HotspotCache(
             @Value("${mangashelf.hotspot-cache.enabled:true}") boolean enabled,
             @Value("${mangashelf.hotspot-cache.max-entries:256}") int maxEntries,
-            MeterRegistry registry) {
+            ObjectProvider<MeterRegistry> registry,
+            ObjectProvider<HotspotCacheBroadcaster> broadcaster) {
+        this(enabled, maxEntries, registry.getIfAvailable(), broadcaster.getIfAvailable());
+    }
+
+    HotspotCache(boolean enabled, int maxEntries, MeterRegistry registry, HotspotCacheBroadcaster broadcaster) {
         this.enabled = enabled;
         this.maxEntries = Math.max(16, maxEntries);
         this.registry = registry;
+        this.broadcaster = broadcaster;
     }
 
     HotspotCache(boolean enabled, int maxEntries) {
         this(enabled, maxEntries, null);
+    }
+
+    public HotspotCache(boolean enabled, int maxEntries, MeterRegistry registry) {
+        this(enabled, maxEntries, registry, null);
+    }
+
+    public String instanceId() {
+        return instanceId;
     }
 
     public boolean isEnabled() {
@@ -64,47 +85,146 @@ public class HotspotCache {
             return (T) hit.value();
         }
 
-        // 单 Key 并发回源合并：高并发下缓存过期瞬间只放行一个线程回源 DB，避免击穿
-        CompletableFuture<Object> created = new CompletableFuture<>();
-        CompletableFuture<Object> existing = inflight.putIfAbsent(key, created);
-        if (existing != null) {
-            try {
-                Object value = existing.join();
+        // 单 Key 并发回源合并：失效、解除旧 flight 与按 flight 身份提交共享同步边界，DB 回源保留在锁外
+        CompletableFuture<Object> created = null;
+        CompletableFuture<Object> existing;
+        synchronized (mutationLock) {
+            Entry recheck = store.get(key);
+            if (recheck != null && recheck.alive(System.nanoTime())) {
                 record(metricName, "hit");
-                return (T) value;
-            } catch (RuntimeException e) {
-                throw e;
+                return (T) recheck.value();
             }
+            existing = inflight.get(key);
+            if (existing == null) {
+                created = new CompletableFuture<>();
+                inflight.put(key, created);
+            }
+        }
+        if (existing != null) {
+            Object value = existing.join();
+            record(metricName, "hit");
+            return (T) value;
         }
 
         record(metricName, "miss");
         try {
             T loaded = loader.get();
-            if (store.size() >= maxEntries) {
-                evictExpiredOrOldest(System.nanoTime());
+            synchronized (mutationLock) {
+                if (inflight.get(key) == created) {
+                    long commitNow = System.nanoTime();
+                    if (store.size() >= maxEntries) {
+                        evictExpiredOrOldest(commitNow);
+                    }
+                    store.put(key, new Entry(loaded, commitNow + ttl.toNanos()));
+                    inflight.remove(key, created);
+                }
             }
-            store.put(key, new Entry(loaded, System.nanoTime() + ttl.toNanos()));
             created.complete(loaded);
             return loaded;
         } catch (Throwable t) {
+            synchronized (mutationLock) {
+                inflight.remove(key, created);
+            }
             created.completeExceptionally(t);
             if (t instanceof RuntimeException re) throw re;
             throw new IllegalStateException(t);
-        } finally {
-            inflight.remove(key, created);
         }
     }
 
     public void invalidate(String key) {
-        store.remove(key);
+        invalidateLocal(key);
+        publishInvalidation(key, null, false);
     }
 
     public void invalidatePrefix(String prefix) {
-        store.keySet().removeIf(k -> k.startsWith(prefix));
+        invalidatePrefixLocal(prefix);
+        publishInvalidation(null, prefix, false);
     }
 
     public void clear() {
-        store.clear();
+        clearLocal();
+        publishInvalidation(null, null, true);
+    }
+
+    public void invalidateLocal(String key) {
+        if (key == null) return;
+        synchronized (mutationLock) {
+            store.remove(key);
+            inflight.remove(key);
+        }
+    }
+
+    public void invalidatePrefixLocal(String prefix) {
+        if (prefix == null) return;
+        synchronized (mutationLock) {
+            store.keySet().removeIf(k -> k.startsWith(prefix));
+            inflight.keySet().removeIf(k -> k.startsWith(prefix));
+        }
+    }
+
+    public void clearLocal() {
+        synchronized (mutationLock) {
+            store.clear();
+            inflight.clear();
+        }
+    }
+
+    public void applyRemoteInvalidation(HotspotCacheInvalidationMessage message) {
+        if (message == null || message.originInstanceId() == null || message.originInstanceId().isBlank()) {
+            recordInvalidRemoteMessage();
+            return;
+        }
+        if (instanceId.equals(message.originInstanceId())) {
+            recordBroadcast("receive", "self_skip");
+            return;
+        }
+        boolean hasClear = message.clearAll();
+        boolean hasPrefixField = message.prefix() != null;
+        boolean hasKeyField = message.key() != null;
+        boolean hasValidPrefix = hasPrefixField && !message.prefix().isBlank();
+        boolean hasValidKey = hasKeyField && !message.key().isBlank();
+        int activeScopes = (hasClear ? 1 : 0) + (hasValidPrefix ? 1 : 0) + (hasValidKey ? 1 : 0);
+        if (activeScopes != 1
+                || (hasPrefixField && !hasValidPrefix)
+                || (hasKeyField && !hasValidKey)) {
+            log.warn("忽略畸形缓存失效广播消息（origin={}）", message.originInstanceId());
+            recordInvalidRemoteMessage();
+            return;
+        }
+        if (hasClear) {
+            clearLocal();
+        } else if (hasValidPrefix) {
+            invalidatePrefixLocal(message.prefix());
+        } else {
+            invalidateLocal(message.key());
+        }
+        recordBroadcast("receive", "ok");
+    }
+
+    public void recordInvalidRemoteMessage() {
+        recordBroadcast("receive", "invalid");
+    }
+
+    private void publishInvalidation(String key, String prefix, boolean clearAll) {
+        if (broadcaster == null) return;
+        try {
+            broadcaster.publish(new HotspotCacheInvalidationMessage(instanceId, key, prefix, clearAll,
+                    TraceContext.currentTraceId()));
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            log.warn("缓存失效广播队列已满，已丢弃本次跨实例广播（本地已清理）");
+            recordBroadcast("publish", "dropped");
+            return;
+        } catch (Exception e) {
+            log.warn("缓存失效广播发送失败（{}）", e.getClass().getSimpleName());
+            recordBroadcast("publish", "error");
+            return;
+        }
+        recordBroadcast("publish", "ok");
+    }
+
+    private void recordBroadcast(String direction, String result) {
+        if (registry == null) return;
+        registry.counter("mangashelf.hotspot.cache.broadcast", "direction", direction, "result", result).increment();
     }
 
     public int size() {

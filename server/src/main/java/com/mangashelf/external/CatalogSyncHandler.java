@@ -90,9 +90,9 @@ public class CatalogSyncHandler implements JobHandler {
                 log.warn("recompute anime scores after sync failed: {}", e.getMessage());
             }
         }
-        hotspotCache.invalidatePrefix("catalog-");
-        hotspotCache.invalidate("anime-top-genres");
-        hotspotCache.invalidate("calendar");
+        hotspotCache.invalidatePrefix(HotspotCacheKeys.CATALOG);
+        hotspotCache.invalidate(HotspotCacheKeys.ANIME_TOP_GENRES);
+        hotspotCache.invalidatePrefix(HotspotCacheKeys.CALENDAR);
         String summary = (incremental ? "增量" : "全量") + "同步完成，共 " + total + " 条";
         ctx.progress().emit("sync", summary);
         log.info("job {} catalog sync {}: {}", job.id(), source.name(), summary);

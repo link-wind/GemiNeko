@@ -87,8 +87,6 @@ public class MangaDiscoveryService {
     public record UnifiedSearchResult(String query, List<UnifiedSearchItem> items,
                                       List<SourceStatus> sourceStatus) {}
 
-    private record CacheEntry(Result result, long expiresAt) {}
-
     private record Scored(String key, MangaSource.RankItem item, double score) {}
 
     private record SourceCircuit(int failures, long cooldownUntil, String lastError) {}
@@ -99,7 +97,7 @@ public class MangaDiscoveryService {
     private final MangaCatalogRepository catalog;
     private final JdbcTemplate jdbc;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
-    private final ConcurrentHashMap<String, CacheEntry> cache = new ConcurrentHashMap<>();
+    private final BoundedTtlCache<Result> cache = new BoundedTtlCache<>(64);
     private final ConcurrentHashMap<String, SourceCircuit> circuits = new ConcurrentHashMap<>();
 
     @Autowired
@@ -156,9 +154,9 @@ public class MangaDiscoveryService {
     public Result discover(int limit) throws Exception {
         int size = Math.max(1, Math.min(limit, 30));
         String key = "v4:" + size;
-        CacheEntry hit = cache.get(key);
-        if (hit != null && hit.expiresAt() > System.currentTimeMillis()) {
-            return hit.result();
+        Result hit = cache.get(key);
+        if (hit != null) {
+            return hit;
         }
         if (shared != null) {
             var redisHit = shared.get("ms:v3:discovery:" + size);
@@ -166,7 +164,7 @@ public class MangaDiscoveryService {
                 var stored = shared.decodePublic(redisHit.get(), StoredResult.class);
                 if (stored != null && stored.rows() != null) {
                     Result result = new Result(stored.rows(), stored.errors());
-                    cache.put(key, new CacheEntry(result, System.currentTimeMillis() + TTL_MS));
+                    cache.put(key, result, TTL_MS);
                     return result;
                 }
             }
@@ -255,7 +253,7 @@ public class MangaDiscoveryService {
 
         Result result = new Result(rows, errors);
         long ttl = errors.isEmpty() ? TTL_MS : 60_000L;
-        cache.put(key, new CacheEntry(result, System.currentTimeMillis() + ttl));
+        cache.put(key, result, ttl);
         if (shared != null && errors.isEmpty()) {
             try {
                 shared.putJson("ms:v3:discovery:" + size,

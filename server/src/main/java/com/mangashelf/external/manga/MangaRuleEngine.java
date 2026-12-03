@@ -17,13 +17,11 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -46,9 +44,7 @@ public class MangaRuleEngine {
             .connectTimeout(HTTP_TIMEOUT).build();
 
     /** 详情解析缓存：作品页体积大（腾讯约 1~2.5MB），TTL 10 分钟。 */
-    private record Cached(String text, Instant expiresAt) {}
-
-    private final ConcurrentHashMap<String, Cached> detailCache = new ConcurrentHashMap<>();
+    private final BoundedTtlCache<String> detailCache = new BoundedTtlCache<>(64);
 
     public MangaRuleEngine(ObjectMapper objectMapper, List<MangaPageDecoder> decoderBeans) {
         this.objectMapper = objectMapper;
@@ -240,14 +236,10 @@ public class MangaRuleEngine {
         JsonNode root = objectMapper.readTree(rulesJson);
         JsonNode rule = section(root, "detail");
         String url = rule.path("url").asText().replace("{id}", mangaId);
-        Cached cached = detailCache.get(url);
-        String html;
-        if (cached != null && cached.expiresAt().isAfter(Instant.now())) {
-            html = cached.text();
-        } else {
+        String html = detailCache.get(url);
+        if (html == null) {
             html = fetchText(url, root.path("headers"));
-            if (detailCache.size() > 50) detailCache.clear();
-            detailCache.put(url, new Cached(html, Instant.now().plus(Duration.ofMinutes(10))));
+            detailCache.put(url, html, Duration.ofMinutes(10).toMillis());
         }
         Document doc = Jsoup.parse(html, url);
         return parseDetail(doc, rule, sourceId, mangaId);
@@ -490,16 +482,14 @@ public class MangaRuleEngine {
     }
 
     /** 自举版本号：GET bootstrap.url → JSONPath 取版本，缓存 1 小时。 */
-    private static final ConcurrentHashMap<String, CachedBootstrap> BOOTSTRAP_CACHE = new ConcurrentHashMap<>();
-
-    private record CachedBootstrap(String version, Instant expiresAt) {}
+    private static final BoundedTtlCache<String> BOOTSTRAP_CACHE = new BoundedTtlCache<>(64);
 
     private String resolveBootstrapVersion(JsonNode bootstrap) throws Exception {
         String url = bootstrap.path("url").asText();
         String path = bootstrap.path("path").asText("$.version");
-        CachedBootstrap cached = BOOTSTRAP_CACHE.get(url);
-        if (cached != null && cached.expiresAt().isAfter(Instant.now())) {
-            return cached.version();
+        String cached = BOOTSTRAP_CACHE.get(url);
+        if (cached != null) {
+            return cached;
         }
         String body = fetchText(url, null, null);
         String version;
@@ -512,7 +502,7 @@ public class MangaRuleEngine {
         if (version.isBlank()) {
             throw new IllegalStateException("版本自举结果为空");
         }
-        BOOTSTRAP_CACHE.put(url, new CachedBootstrap(version, Instant.now().plus(Duration.ofHours(1))));
+        BOOTSTRAP_CACHE.put(url, version, Duration.ofHours(1).toMillis());
         return version;
     }
 

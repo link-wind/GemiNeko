@@ -48,6 +48,8 @@ logging:
     console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSS+08:00} %-5level [%X{trace_id:-}] [%X{request_id:-}] [%X{user_id:-}] %logger{36} - %msg%n"
 
 mangashelf:
+  hotspot-cache:
+    broadcast-enabled: ${MANGASHELF_HOTSPOT_CACHE_BROADCAST_ENABLED:true}
   # M0 固定演示 owner；M1 identity 落地后移除（validate-core-stack tasks.md 收尾项）
   demo-owner-id: ${MANGASHELF_DEMO_OWNER_ID:00000000-0000-0000-0000-000000000001}
 

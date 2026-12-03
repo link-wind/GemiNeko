@@ -147,4 +147,32 @@ class BangumiEnrichAndIcsTest {
         assertTrue(picked != null);
         assertEquals(2L, picked.subjectId());
     }
+
+    @Test
+    void matchCalendarToCatalogInvalidatesCalendarCatalogAndGenreCaches() {
+        var repo = org.mockito.Mockito.mock(BangumiRepository.class);
+        var catalogItems = org.mockito.Mockito.mock(ExternalCatalogRepository.class);
+        var cache = new com.mangashelf.config.HotspotCache(true, 32, null);
+        var props = new com.mangashelf.config.MangaShelfProperties(
+                null, "test", "pwd", null, null, null, null,
+                new com.mangashelf.config.MangaShelfProperties.Bangumi(true, ""), null);
+        var service = new BangumiService(props, repo, mapper, null, catalogItems, cache);
+
+        var itemId = java.util.UUID.randomUUID();
+        org.mockito.Mockito.when(repo.findCalendarSubjectNames())
+                .thenReturn(List.of(new BangumiRepository.SubjectNameRow(1001L, "葬送のフリーレン", "葬送的芙莉莲")));
+        org.mockito.Mockito.when(repo.findAllCatalogNames())
+                .thenReturn(List.of(new BangumiRepository.CatalogNameRow(itemId, "葬送的芙莉莲")));
+
+        cache.getOrLoad("calendar", "calendar:all", java.time.Duration.ofMinutes(5), () -> "old-cal");
+        cache.getOrLoad("calendar", "calendar_seasons", java.time.Duration.ofMinutes(5), () -> "old-seasons");
+        cache.getOrLoad("catalog_page", "catalog-page:tag=奇幻", java.time.Duration.ofMinutes(5), () -> "old-page");
+        cache.getOrLoad("catalog_count", "catalog-count:tag=奇幻", java.time.Duration.ofMinutes(5), () -> 1L);
+        cache.getOrLoad("catalog_genres", HotspotCacheKeys.ANIME_TOP_GENRES, java.time.Duration.ofMinutes(5), () -> List.of("old"));
+        assertEquals(5, cache.size());
+
+        var stats = service.matchCalendarToCatalog(null);
+        assertEquals(1, stats.local());
+        assertEquals(0, cache.size(), "绑定 Bangumi 条目后应一并失效日历、目录页/总数与热门分类缓存");
+    }
 }

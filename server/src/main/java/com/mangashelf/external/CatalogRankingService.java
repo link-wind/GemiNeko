@@ -169,8 +169,7 @@ public class CatalogRankingService {
                            - (CASE WHEN e.name ~ '(动态漫|动态漫画|解说|短剧)' OR e.category_id NOT IN (29, 30, 31, 32, 33) THEN 18.0 ELSE 0.0 END)
                        )
                 """);
-        hotspotCache.invalidate("catalog_page");
-        hotspotCache.invalidate("catalog_count");
+        hotspotCache.invalidatePrefix(HotspotCacheKeys.CATALOG);
         return updated;
     }
 
@@ -258,7 +257,7 @@ public class CatalogRankingService {
                   FROM grp g
                  WHERE COALESCE(NULLIF(m.title_key, ''), m.source || ':' || m.source_item_id) = g.gk
                 """);
-        hotspotCache.invalidate("manga_editor_picks");
+        hotspotCache.invalidatePrefix(HotspotCacheKeys.MANGA_EDITOR_PICKS);
         return updated;
     }
 

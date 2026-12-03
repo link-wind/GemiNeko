@@ -17,7 +17,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
@@ -37,13 +36,11 @@ public class MangaBrowserResolveService {
     private static final long SEARCH_TTL_MS = 5 * 60 * 1000L;
     private static final int TIMEOUT_SECONDS = 45;
 
-    private record Cache(JsonNode result, long expiresAt) {}
-
     private final PythonTaskRunner python;
     private final ObjectMapper objectMapper;
     private final MangaShelfProperties props;
     private final Semaphore gate = new Semaphore(1, true);
-    private final ConcurrentHashMap<String, Cache> cache = new ConcurrentHashMap<>();
+    private final BoundedTtlCache<JsonNode> cache = new BoundedTtlCache<>(256);
 
     public MangaBrowserResolveService(PythonTaskRunner python, ObjectMapper objectMapper,
                                       MangaShelfProperties props) {
@@ -68,13 +65,13 @@ public class MangaBrowserResolveService {
     public JsonNode resolvePlan(String action, String planJson, Map<String, String> vars,
                                 String cookie, String storageState) throws Exception {
         String key = "plan|" + action + "|" + planJson + "|" + vars;
-        Cache hit = cache.get(key);
-        if (hit != null && hit.expiresAt() > System.currentTimeMillis()) {
-            return hit.result();
+        JsonNode hit = cache.get(key);
+        if (hit != null) {
+            return hit;
         }
         JsonNode disk = readDiskCache(key);
         if (disk != null) {
-            cache.put(key, new Cache(disk, System.currentTimeMillis() + DETAIL_TTL_MS));
+            cache.put(key, disk, DETAIL_TTL_MS);
             return disk;
         }
         if (!gate.tryAcquire(90, TimeUnit.SECONDS)) {
@@ -82,7 +79,7 @@ public class MangaBrowserResolveService {
         }
         try {
             JsonNode result = runPlanTask(action, planJson, vars, cookie, storageState);
-            cache.put(key, new Cache(result, System.currentTimeMillis() + DETAIL_TTL_MS));
+            cache.put(key, result, DETAIL_TTL_MS);
             writeDiskCache(key, result);
             return result;
         } finally {
@@ -125,25 +122,25 @@ public class MangaBrowserResolveService {
     private JsonNode resolve(String mode, String url, String cookie, String storageState,
                             long ttlMs) throws Exception {
         String key = mode + "|" + url;
-        Cache hit = cache.get(key);
-        if (hit != null && hit.expiresAt() > System.currentTimeMillis()) {
-            return hit.result();
+        JsonNode hit = cache.get(key);
+        if (hit != null) {
+            return hit;
         }
         JsonNode disk = readDiskCache(key);
         if (disk != null) {
-            cache.put(key, new Cache(disk, System.currentTimeMillis() + ttlMs));
+            cache.put(key, disk, ttlMs);
             return disk;
         }
         if (!gate.tryAcquire(90, TimeUnit.SECONDS)) {
             throw new IllegalStateException("漫画解析繁忙，请稍后重试");
         }
         try {
-            Cache queued = cache.get(key);
-            if (queued != null && queued.expiresAt() > System.currentTimeMillis()) {
-                return queued.result();
+            JsonNode queued = cache.get(key);
+            if (queued != null) {
+                return queued;
             }
             JsonNode result = runTask(mode, url, cookie, storageState);
-            cache.put(key, new Cache(result, System.currentTimeMillis() + ttlMs));
+            cache.put(key, result, ttlMs);
             writeDiskCache(key, result);
             return result;
         } finally {
