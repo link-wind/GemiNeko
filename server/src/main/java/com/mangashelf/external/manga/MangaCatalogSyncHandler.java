@@ -3,9 +3,12 @@ package com.mangashelf.external.manga;
 import com.mangashelf.config.ExternalHttpClients;
 import com.mangashelf.config.ProviderResilienceGuard;
 import com.mangashelf.config.ProviderUnavailableException;
-import com.mangashelf.external.CatalogRanking;
-import com.mangashelf.external.CatalogRankingService;
-import com.mangashelf.external.TagNormalizer;
+import com.mangashelf.external.provider.BilibiliHttpClient;
+import com.mangashelf.external.provider.CatalogRanking;
+import com.mangashelf.external.provider.CatalogScoreRecomputer;
+import com.mangashelf.external.provider.MangaSource;
+import com.mangashelf.external.provider.MangaSourceRegistry;
+import com.mangashelf.external.provider.TagNormalizer;
 import com.mangashelf.ingestion.Job;
 import com.mangashelf.ingestion.JobContext;
 import com.mangashelf.ingestion.JobHandler;
@@ -153,7 +156,7 @@ public class MangaCatalogSyncHandler implements JobHandler {
     private final ObjectMapper objectMapper;
     private final BilibiliHttpClient bilibiliClient;
     private final Sleeper sleeper;
-    private final CatalogRankingService rankingService;
+    private final CatalogScoreRecomputer scoreRecomputer;
     private final HttpClient copyClient;
     private final HttpClient tencentClient;
     private final ProviderResilienceGuard resilience;
@@ -167,10 +170,11 @@ public class MangaCatalogSyncHandler implements JobHandler {
     public MangaCatalogSyncHandler(MangaSourceRegistry registry, MangaCatalogRepository catalog,
                                    ObjectMapper objectMapper, BilibiliHttpClient bilibiliClient,
                                    @Value("${mangashelf.copymanga.proxy:}") String copyMangaProxy,
-                                   CatalogRankingService rankingService,
+                                   CatalogScoreRecomputer scoreRecomputer,
                                    ExternalHttpClients httpClients,
                                    ObjectProvider<ProviderResilienceGuard> resilienceProvider) {
-        this(registry, catalog, objectMapper, bilibiliClient, Thread::sleep, rankingService,
+        this(registry, catalog, objectMapper, bilibiliClient, Thread::sleep,
+                scoreRecomputer,
                 createCopyClient(httpClients, copyMangaProxy),
                 httpClients.client(Duration.ofSeconds(12), HttpClient.Redirect.NORMAL),
                 resilienceProvider == null ? null : resilienceProvider.getIfAvailable());
@@ -189,7 +193,7 @@ public class MangaCatalogSyncHandler implements JobHandler {
 
     MangaCatalogSyncHandler(MangaSourceRegistry registry, MangaCatalogRepository catalog,
                             ObjectMapper objectMapper, BilibiliHttpClient bilibiliClient,
-                            Sleeper sleeper, CatalogRankingService rankingService,
+                            Sleeper sleeper, CatalogScoreRecomputer scoreRecomputer,
                             HttpClient copyClient, HttpClient tencentClient,
                             ProviderResilienceGuard resilience) {
         this.registry = registry;
@@ -197,7 +201,7 @@ public class MangaCatalogSyncHandler implements JobHandler {
         this.objectMapper = objectMapper;
         this.bilibiliClient = bilibiliClient;
         this.sleeper = sleeper;
-        this.rankingService = rankingService;
+        this.scoreRecomputer = scoreRecomputer;
         this.copyClient = copyClient;
         this.tencentClient = tencentClient;
         this.resilience = resilience;
@@ -229,9 +233,9 @@ public class MangaCatalogSyncHandler implements JobHandler {
                 yield syncProgressive(ctx, source);
             }
         };
-        if (rankingService != null) {
+        if (scoreRecomputer != null) {
             try {
-                rankingService.recomputeMangaScores();
+                scoreRecomputer.recomputeMangaScores();
             } catch (Exception e) {
                 log.warn("recompute manga scores after sync failed: {}", e.getMessage());
             }

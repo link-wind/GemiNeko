@@ -31,15 +31,17 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 模块化单体架构门禁（ADR-001 / Wave 1-A ~ 4-A 全部 8 条零例外生效）：
- * 1. config 不得反向依赖任何其他业务或基础设施模块；
- * 2. ingestion 不得反向依赖任何业务模块；
+ * 模块化单体架构门禁（ADR-001 / Wave 1-A ~ 4-B 全部 10 条零例外生效）：
+ * 1. config 不得反向依赖任何其他业务或基础设施模块（含 seo）；
+ * 2. ingestion 不得反向依赖任何业务模块（含 seo）；
  * 3. CatalogItemWriter 禁止直接依赖 JdbcTemplate 写 works 表；
  * 4. 全仓 Controller 零直连 JdbcTemplate；
  * 5. BangumiService 禁止直接依赖 JdbcTemplate；
  * 6. 全仓零跨模块直连内部 *Repository（跨模块访问一律经由归属模块公开 Service）；
- * 7. 全仓 10 个顶层模块构成严格 DAG（零循环依赖）；
- * 8. 全仓除 ExternalHttpClients 外禁止生产类直接调用或方法引用 HttpClient.newBuilder / newHttpClient。
+ * 7. 全仓 11 个顶层模块构成严格 DAG（零循环依赖）；
+ * 8. 全仓除 ExternalHttpClients 外禁止生产类直接调用或方法引用 HttpClient.newBuilder / newHttpClient；
+ * 9. 独立顶层模块 seo 与 external 严禁双向依赖；
+ * 10. external 根包禁止残留直属生产类，内部四子包（provider/anime/manga/discovery）构成严格单向分层 DAG。
  */
 class ArchitectureRulesTest {
 
@@ -67,7 +69,8 @@ class ArchitectureRulesTest {
                         "..animation..",
                         "..library..",
                         "..retrieval..",
-                        "..integration.."
+                        "..integration..",
+                        "..seo.."
                 )
                 .because("基础设施配置模块 config 不得反向依赖 identity 或业务模块（ADR-001）")
                 .check(imported);
@@ -84,7 +87,8 @@ class ArchitectureRulesTest {
                         "..animation..",
                         "..library..",
                         "..retrieval..",
-                        "..integration.."
+                        "..integration..",
+                        "..seo.."
                 )
                 .because("任务基础设施模块 ingestion 不得反向依赖业务模块（ADR-001）")
                 .check(imported);
@@ -201,6 +205,66 @@ class ArchitectureRulesTest {
                 .orShould().callMethod(HttpClient.class, "newHttpClient")
                 .orShould(referenceForbiddenHttpClientFactories)
                 .because("全仓外部 HTTP 客户端必须统一经由 ExternalHttpClients 工厂创建与关闭（Wave 4-A）")
+                .check(imported);
+    }
+
+    @Test
+    void seoAndExternalMustNotDependOnEachOther() {
+        noClasses()
+                .that().resideInAPackage("com.mangashelf.seo..")
+                .should().dependOnClassesThat().resideInAPackage("com.mangashelf.external..")
+                .because("独立 SEO 模块不得依赖 external 模块（Wave 4-B）")
+                .check(imported);
+
+        noClasses()
+                .that().resideInAPackage("com.mangashelf.external..")
+                .should().dependOnClassesThat().resideInAPackage("com.mangashelf.seo..")
+                .because("external 模块不得反向依赖独立 SEO 模块（Wave 4-B）")
+                .check(imported);
+    }
+
+    @Test
+    void externalSubpackagesMustFormStrictLayerDag() {
+        // 1. external 下全部生产类必须归位四个受控子包，禁止在根包或未登记子包堆积
+        classes()
+                .that().resideInAPackage("com.mangashelf.external..")
+                .should().resideInAnyPackage(
+                        "com.mangashelf.external.provider..",
+                        "com.mangashelf.external.anime..",
+                        "com.mangashelf.external.manga..",
+                        "com.mangashelf.external.discovery.."
+                )
+                .because("external 下全部生产类必须归位 provider / anime / manga / discovery 四子包（Wave 4-B）")
+                .check(imported);
+
+        // 2. provider 作为最底层外部源防腐层，不得依赖任何上层子包
+        noClasses()
+                .that().resideInAPackage("com.mangashelf.external.provider..")
+                .should().dependOnClassesThat().resideInAnyPackage(
+                        "com.mangashelf.external.anime..",
+                        "com.mangashelf.external.manga..",
+                        "com.mangashelf.external.discovery.."
+                )
+                .because("external.provider 必须保持底层无向上依赖（Wave 4-B）")
+                .check(imported);
+
+        // 3. anime 与 manga 为平级领域子包，互不耦合且不得反向依赖 discovery
+        noClasses()
+                .that().resideInAPackage("com.mangashelf.external.anime..")
+                .should().dependOnClassesThat().resideInAnyPackage(
+                        "com.mangashelf.external.manga..",
+                        "com.mangashelf.external.discovery.."
+                )
+                .because("external.anime 仅可向下依赖 external.provider，禁止依赖 manga 或 discovery（Wave 4-B）")
+                .check(imported);
+
+        noClasses()
+                .that().resideInAPackage("com.mangashelf.external.manga..")
+                .should().dependOnClassesThat().resideInAnyPackage(
+                        "com.mangashelf.external.anime..",
+                        "com.mangashelf.external.discovery.."
+                )
+                .because("external.manga 仅可向下依赖 external.provider，禁止依赖 anime 或 discovery（Wave 4-B）")
                 .check(imported);
     }
 

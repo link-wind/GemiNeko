@@ -1,7 +1,8 @@
 package com.mangashelf.external.manga;
 
-import com.mangashelf.external.CatalogRanking;
-import com.mangashelf.external.TagNormalizer;
+import com.mangashelf.external.provider.CatalogRanking;
+import com.mangashelf.external.provider.MangaMatcher;
+import com.mangashelf.external.provider.TagNormalizer;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;

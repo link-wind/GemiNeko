@@ -2,7 +2,8 @@ package com.mangashelf.external.manga;
 
 import com.mangashelf.config.ApiException;
 import com.mangashelf.config.HotspotCache;
-import com.mangashelf.external.HotspotCacheKeys;
+import com.mangashelf.external.provider.HotspotCacheKeys;
+import com.mangashelf.external.provider.MangaSourceRegistry;
 import com.mangashelf.identity.AuthUser;
 import com.mangashelf.identity.CurrentUser;
 import com.mangashelf.identity.OptionalAuthUser;

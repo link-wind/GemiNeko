@@ -5,7 +5,7 @@ import com.mangashelf.catalog.Chapter;
 import com.mangashelf.catalog.Work;
 import com.mangashelf.config.ApiException;
 import com.mangashelf.config.RabbitTopologyConfig;
-import com.mangashelf.external.CatalogItemWriter;
+import com.mangashelf.external.anime.CatalogItemWriter;
 import com.mangashelf.identity.CurrentUser;
 import com.mangashelf.library.NotificationService;
 import com.mangashelf.storage.Asset;
