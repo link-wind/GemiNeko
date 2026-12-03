@@ -1,5 +1,6 @@
 package com.mangashelf.ingestion;
 
+import com.mangashelf.config.TraceContext;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
 
@@ -41,7 +42,8 @@ public class DomainEventPublisher {
                 aggregateId,
                 aggregateVersion,
                 Instant.now(),
-                action == null ? DomainEventMessage.ACTION_UPSERT : action);
+                action == null ? DomainEventMessage.ACTION_UPSERT : action,
+                TraceContext.currentTraceId());
         String payload;
         try {
             payload = objectMapper.writeValueAsString(message);

@@ -1,11 +1,13 @@
 package com.mangashelf.retrieval;
 
 import com.mangashelf.config.RabbitTopologyConfig;
+import com.mangashelf.config.TraceContext;
 import com.mangashelf.ingestion.DomainEventInboxService;
 import com.mangashelf.ingestion.DomainEventMessage;
 import com.rabbitmq.client.Channel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -75,19 +77,35 @@ public class SearchDocumentEventConsumer {
         }
     }
 
-    /** 事务内执行幂等去重、乱序拦截与权威搜索文档增量同步。 */
+    /** 事务内执行幂等去重、乱序拦截与权威搜索文档增量同步（还原上游 trace_id 贯穿异步日志）。 */
     public DomainEventInboxService.ClaimOutcome handleEvent(DomainEventMessage event) {
-        return tx.execute(status -> {
-            DomainEventInboxService.ClaimOutcome outcome = inbox.claimInTransaction(CONSUMER_GROUP, event);
-            if (outcome == DomainEventInboxService.ClaimOutcome.APPLY) {
-                syncService.syncByAggregate(event.aggregateType(), event.aggregateId(), true);
-                log.debug("search document synced for {} {} (event {}, version {})",
-                        event.aggregateType(), event.aggregateId(), event.eventId(), event.aggregateVersion());
-            } else {
-                log.debug("search document skipped ({}) for {} {} (event {})",
-                        outcome, event.aggregateType(), event.aggregateId(), event.eventId());
+        String prevTrace = MDC.get(TraceContext.MDC_TRACE_ID);
+        String prevSpan = MDC.get(TraceContext.MDC_SPAN_ID);
+        boolean boundTrace = TraceContext.isValidTraceId(event.traceId());
+        if (boundTrace) {
+            MDC.put(TraceContext.MDC_TRACE_ID, event.traceId());
+            MDC.put(TraceContext.MDC_SPAN_ID, TraceContext.newSpanId());
+        }
+        try {
+            return tx.execute(status -> {
+                DomainEventInboxService.ClaimOutcome outcome = inbox.claimInTransaction(CONSUMER_GROUP, event);
+                if (outcome == DomainEventInboxService.ClaimOutcome.APPLY) {
+                    syncService.syncByAggregate(event.aggregateType(), event.aggregateId(), true);
+                    log.debug("search document synced for {} {} (event {}, version {})",
+                            event.aggregateType(), event.aggregateId(), event.eventId(), event.aggregateVersion());
+                } else {
+                    log.debug("search document skipped ({}) for {} {} (event {})",
+                            outcome, event.aggregateType(), event.aggregateId(), event.eventId());
+                }
+                return outcome;
+            });
+        } finally {
+            if (boundTrace) {
+                if (prevTrace != null) MDC.put(TraceContext.MDC_TRACE_ID, prevTrace);
+                else MDC.remove(TraceContext.MDC_TRACE_ID);
+                if (prevSpan != null) MDC.put(TraceContext.MDC_SPAN_ID, prevSpan);
+                else MDC.remove(TraceContext.MDC_SPAN_ID);
             }
-            return outcome;
-        });
+        }
     }
 }

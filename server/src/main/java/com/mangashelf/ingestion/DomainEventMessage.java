@@ -15,7 +15,15 @@ public record DomainEventMessage(
         UUID aggregateId,
         long aggregateVersion,
         Instant occurredAt,
-        String action) {
+        String action,
+        String traceId) {
+
+    public DomainEventMessage(UUID eventId, String eventType, int schemaVersion,
+                              String aggregateType, UUID aggregateId, long aggregateVersion,
+                              Instant occurredAt, String action) {
+        this(eventId, eventType, schemaVersion, aggregateType, aggregateId, aggregateVersion,
+                occurredAt, action, null);
+    }
 
     public static final int CURRENT_SCHEMA_VERSION = 1;
     public static final String ACTION_UPSERT = "UPSERT";

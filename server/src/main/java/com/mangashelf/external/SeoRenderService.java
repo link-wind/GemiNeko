@@ -1,7 +1,9 @@
 package com.mangashelf.external;
 
 import com.mangashelf.config.ApiException;
+import com.mangashelf.config.ProviderResilienceGuard;
 import jakarta.annotation.PreDestroy;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -124,25 +126,34 @@ public class SeoRenderService {
     private final SeoRepository repo;
     private final String indexNowKey;
     private final HttpClient httpClient;
+    private final ProviderResilienceGuard resilience;
 
     @Autowired
     public SeoRenderService(
             SeoRepository repo,
             @Value("${mangashelf.platform-id:mangashelf-instance-local}") String platformId,
-            @Value("${mangashelf.indexnow-key:}") String configuredIndexNowKey) {
+            @Value("${mangashelf.indexnow-key:}") String configuredIndexNowKey,
+            ObjectProvider<ProviderResilienceGuard> resilienceProvider) {
         this(repo, deriveIndexNowKey(platformId, configuredIndexNowKey),
-                HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build());
+                HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build(),
+                resilienceProvider == null ? null : resilienceProvider.getIfAvailable());
     }
 
     SeoRenderService(SeoRepository repo) {
         this(repo, deriveIndexNowKey("mangashelf-test", ""),
-                HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build());
+                HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build(), null);
     }
 
     SeoRenderService(SeoRepository repo, String indexNowKey, HttpClient httpClient) {
+        this(repo, indexNowKey, httpClient, null);
+    }
+
+    SeoRenderService(SeoRepository repo, String indexNowKey, HttpClient httpClient,
+                     ProviderResilienceGuard resilience) {
         this.repo = repo;
         this.indexNowKey = indexNowKey;
         this.httpClient = httpClient;
+        this.resilience = resilience;
     }
 
     @PreDestroy
@@ -312,7 +323,9 @@ public class SeoRenderService {
                     .header("User-Agent", "GemiNeko-SEO/1.0")
                     .POST(HttpRequest.BodyPublishers.ofString(json.toString(), StandardCharsets.UTF_8))
                     .build();
-            HttpResponse<String> resp = httpClient.send(pushReq, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> resp = resilience != null
+                    ? resilience.execute("indexnow", "push", () -> httpClient.send(pushReq, HttpResponse.BodyHandlers.ofString()))
+                    : httpClient.send(pushReq, HttpResponse.BodyHandlers.ofString());
             int status = resp.statusCode();
             if (status < 200 || status >= 300) {
                 throw new ApiException(502, "INDEXNOW_FAILED", "IndexNow 返回 HTTP " + status + "，请确认公网可访问 " + keyLocation);

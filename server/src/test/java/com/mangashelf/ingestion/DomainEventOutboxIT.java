@@ -79,8 +79,14 @@ class DomainEventOutboxIT extends ReliabilityContainersBase {
     void workMutationFlowsThroughOutboxAndRabbitMqIntoSearchDocuments() throws Exception {
         UUID ownerId = createTestUser();
         CurrentUser owner = new CurrentUser(ownerId, "author", "USER");
-
-        Work work = catalogService.createWork(owner, "星际异闻录", "太空歌剧与时间循环");
+        String originTraceId = "0123456789abcdef0123456789abcdef";
+        org.slf4j.MDC.put(com.mangashelf.config.TraceContext.MDC_TRACE_ID, originTraceId);
+        Work work;
+        try {
+            work = catalogService.createWork(owner, "星际异闻录", "太空歌剧与时间循环");
+        } finally {
+            org.slf4j.MDC.remove(com.mangashelf.config.TraceContext.MDC_TRACE_ID);
+        }
         assertEquals(1L, outbox.countPending());
 
         // 派发器领取 DOMAIN outbox 记录并经 Publisher Confirm 投递至 mangashelf.events
@@ -89,6 +95,9 @@ class DomainEventOutboxIT extends ReliabilityContainersBase {
 
         Message received = rabbit.receive(RabbitTopologyConfig.QUEUE_DOMAIN_SEARCH_SYNC, 3000);
         assertNotNull(received, "领域事件应路由到 domain.search.sync 队列");
+        DomainEventMessage decoded = objectMapper.readValue(
+                new String(received.getBody(), StandardCharsets.UTF_8), DomainEventMessage.class);
+        assertEquals(originTraceId, decoded.traceId(), "W3C trace_id 应经 Outbox 透传至 RabbitMQ 消息");
 
         Channel channel = mock(Channel.class);
         received.getMessageProperties().setDeliveryTag(42L);

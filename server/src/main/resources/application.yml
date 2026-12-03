@@ -42,10 +42,10 @@ management:
       export:
         enabled: true
 
-# 请求日志贯穿 request_id/user_id（DESIGN 20.2；RequestObservabilityFilter 写入 MDC）
+# 请求日志贯穿 request_id/trace_id/user_id（DESIGN 20.2 / Wave 2-B；RequestObservabilityFilter 写入 MDC）
 logging:
   pattern:
-    console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSS+08:00} %-5level [%X{request_id:-}] [%X{user_id:-}] %logger{36} - %msg%n"
+    console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSS+08:00} %-5level [%X{trace_id:-}] [%X{request_id:-}] [%X{user_id:-}] %logger{36} - %msg%n"
 
 mangashelf:
   # M0 固定演示 owner；M1 identity 落地后移除（validate-core-stack tasks.md 收尾项）
@@ -81,6 +81,13 @@ mangashelf:
 
   events:
     search-sync-enabled: ${MANGASHELF_EVENTS_SEARCH_SYNC_ENABLED:true}
+
+  resilience:
+    enabled: ${MANGASHELF_RESILIENCE_ENABLED:true}
+    max-concurrency-per-provider: ${MANGASHELF_RESILIENCE_MAX_CONCURRENCY:6}
+    failure-threshold: ${MANGASHELF_RESILIENCE_FAILURE_THRESHOLD:4}
+    open-duration-seconds: ${MANGASHELF_RESILIENCE_OPEN_SECONDS:30}
+    acquire-timeout-ms: ${MANGASHELF_RESILIENCE_ACQUIRE_TIMEOUT_MS:1500}
 
   bangumi:
     enabled: ${MANGASHELF_BANGUMI_ENABLED:true}

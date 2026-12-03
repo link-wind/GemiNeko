@@ -24,8 +24,12 @@ public class RequestObservabilityFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain chain) throws ServletException, IOException {
         String requestId = "req_" + UUID.randomUUID();
+        TraceContext.Span span = TraceContext.fromIncomingOrNew(request.getHeader(TraceContext.HEADER_TRACEPARENT));
         MDC.put("request_id", requestId);
+        MDC.put(TraceContext.MDC_TRACE_ID, span.traceId());
+        MDC.put(TraceContext.MDC_SPAN_ID, span.spanId());
         response.setHeader("X-Request-Id", requestId);
+        response.setHeader(TraceContext.HEADER_TRACEPARENT, span.toTraceparent());
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         if (auth != null && auth.getPrincipal() instanceof RequestPrincipal user) {
             MDC.put("user_id", user.id().toString());
@@ -35,6 +39,8 @@ public class RequestObservabilityFilter extends OncePerRequestFilter {
         } finally {
             MDC.remove("request_id");
             MDC.remove("user_id");
+            MDC.remove(TraceContext.MDC_TRACE_ID);
+            MDC.remove(TraceContext.MDC_SPAN_ID);
         }
     }
 }

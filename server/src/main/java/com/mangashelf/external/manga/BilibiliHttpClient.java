@@ -1,6 +1,9 @@
 package com.mangashelf.external.manga;
 
 import com.mangashelf.config.ApiException;
+import com.mangashelf.config.ProviderResilienceGuard;
+import jakarta.annotation.PreDestroy;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -32,21 +35,39 @@ public class BilibiliHttpClient {
     private final HttpClient client;
     private final URI apiRoot;
     private final URI fingerprintUrl;
+    private final ProviderResilienceGuard resilience;
+    private final boolean ownsClient;
     private String anonymousCookie;
     private long fingerprintExpiresAt;
 
     @Autowired
     public BilibiliHttpClient(ObjectMapper mapper,
-                              @Value("${mangashelf.bilibili.proxy:}") String proxy) {
+                              @Value("${mangashelf.bilibili.proxy:}") String proxy,
+                              ObjectProvider<ProviderResilienceGuard> resilienceProvider) {
         this(mapper, createClient(proxy), URI.create("https://manga.bilibili.com"),
-                URI.create("https://api.bilibili.com/x/frontend/finger/spi"));
+                URI.create("https://api.bilibili.com/x/frontend/finger/spi"),
+                resilienceProvider == null ? null : resilienceProvider.getIfAvailable(), true);
     }
 
     BilibiliHttpClient(ObjectMapper mapper, HttpClient client, URI apiRoot, URI fingerprintUrl) {
+        this(mapper, client, apiRoot, fingerprintUrl, null, false);
+    }
+
+    BilibiliHttpClient(ObjectMapper mapper, HttpClient client, URI apiRoot, URI fingerprintUrl,
+                       ProviderResilienceGuard resilience, boolean ownsClient) {
         this.mapper = mapper;
         this.client = client;
         this.apiRoot = apiRoot;
         this.fingerprintUrl = fingerprintUrl;
+        this.resilience = resilience;
+        this.ownsClient = ownsClient;
+    }
+
+    @PreDestroy
+    void shutdown() {
+        if (ownsClient) {
+            client.close();
+        }
     }
 
     private static HttpClient createClient(String proxy) {
@@ -138,6 +159,13 @@ public class BilibiliHttpClient {
     }
 
     private JsonNode call(String method, Map<String, Object> payload) {
+        if (resilience == null) {
+            return callDirect(method, payload);
+        }
+        return resilience.executeUnchecked("bilibili", method, () -> callDirect(method, payload));
+    }
+
+    private JsonNode callDirect(String method, Map<String, Object> payload) {
         for (int attempt = 0; attempt < 2; attempt++) {
             String cookie = cookie();
             HttpRequest request = request(apiRoot.resolve("/twirp/comic.v1.Comic/" + method + QUERY))

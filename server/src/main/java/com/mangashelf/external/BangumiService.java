@@ -2,9 +2,11 @@ package com.mangashelf.external;
 
 import com.mangashelf.config.HotspotCache;
 import com.mangashelf.config.MangaShelfProperties;
+import com.mangashelf.config.ProviderResilienceGuard;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
@@ -81,6 +83,7 @@ public class BangumiService {
     private final ExternalCatalogRepository catalogItems;
     private final HotspotCache hotspotCache;
     private final CoverCacheService coverCache;
+    private final ProviderResilienceGuard resilience;
     private final ExecutorService warmupExecutor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "bangumi-cover-warmup");
         t.setDaemon(true);
@@ -96,7 +99,16 @@ public class BangumiService {
     @Autowired
     public BangumiService(MangaShelfProperties props, BangumiRepository repo, ObjectMapper objectMapper,
                           CatalogItemWriter itemWriter, ExternalCatalogRepository catalogItems,
-                          HotspotCache hotspotCache, CoverCacheService coverCache) {
+                          HotspotCache hotspotCache, CoverCacheService coverCache,
+                          ObjectProvider<ProviderResilienceGuard> resilienceProvider) {
+        this(props, repo, objectMapper, itemWriter, catalogItems, hotspotCache, coverCache,
+                resilienceProvider == null ? null : resilienceProvider.getIfAvailable());
+    }
+
+    BangumiService(MangaShelfProperties props, BangumiRepository repo, ObjectMapper objectMapper,
+                   CatalogItemWriter itemWriter, ExternalCatalogRepository catalogItems,
+                   HotspotCache hotspotCache, CoverCacheService coverCache,
+                   ProviderResilienceGuard resilience) {
         this.props = props;
         this.repo = repo;
         this.objectMapper = objectMapper;
@@ -104,6 +116,7 @@ public class BangumiService {
         this.catalogItems = catalogItems;
         this.hotspotCache = hotspotCache;
         this.coverCache = coverCache;
+        this.resilience = resilience;
         var cfg = props.bangumi();
         var builder = HttpClient.newBuilder().connectTimeout(TIMEOUT)
                 .followRedirects(HttpClient.Redirect.NORMAL);
@@ -120,7 +133,7 @@ public class BangumiService {
     BangumiService(MangaShelfProperties props, BangumiRepository repo, ObjectMapper objectMapper,
                    CatalogItemWriter itemWriter, ExternalCatalogRepository catalogItems,
                    HotspotCache hotspotCache) {
-        this(props, repo, objectMapper, itemWriter, catalogItems, hotspotCache, null);
+        this(props, repo, objectMapper, itemWriter, catalogItems, hotspotCache, null, (ProviderResilienceGuard) null);
     }
 
     @PreDestroy
@@ -487,7 +500,7 @@ public class BangumiService {
             HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofSeconds(8))
                     .header("User-Agent", UA).GET().build();
-            HttpResponse<String> resp = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> resp = sendGuarded("maccms", "reverse_search", request);
             if (resp.statusCode() != 200) continue;
             JsonNode d = objectMapper.readTree(resp.body());
             if (d.path("code").asInt(0) != 1) continue;
@@ -806,7 +819,7 @@ public class BangumiService {
                     .header("Accept", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload)))
                     .build();
-            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> resp = sendGuarded("anilist", "graphql", req);
             if (resp.statusCode() == 429) {
                 log.warn("AniList rate limited (429), backing off 4s");
                 Thread.sleep(4000);
@@ -891,7 +904,7 @@ public class BangumiService {
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
                 .build();
-        HttpResponse<String> resp = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> resp = sendGuarded("bangumi", "search", request);
         if (resp.statusCode() != 200) {
             throw new IllegalStateException("Bangumi 搜索 HTTP " + resp.statusCode());
         }
@@ -915,7 +928,7 @@ public class BangumiService {
                 .header("User-Agent", UA)
                 .header("Accept", "application/json")
                 .GET().build();
-        HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> resp = sendGuarded("bangumi", "get", req);
         if (resp.statusCode() != 200) {
             throw new IllegalStateException("Bangumi HTTP " + resp.statusCode());
         }
@@ -932,8 +945,7 @@ public class BangumiService {
         Exception last = null;
         for (int attempt = 1; attempt <= 2; attempt++) {
             try {
-                HttpResponse<String> resp = httpClient.send(requestBuilder(url).GET().build(),
-                        HttpResponse.BodyHandlers.ofString());
+                HttpResponse<String> resp = sendGuarded("bangumi", "get", requestBuilder(url).GET().build());
                 if (resp.statusCode() != 200) {
                     throw new IllegalStateException("Bangumi HTTP " + resp.statusCode());
                 }
@@ -945,6 +957,13 @@ public class BangumiService {
             }
         }
         throw last != null ? last : new IllegalStateException("Bangumi request failed");
+    }
+
+    private HttpResponse<String> sendGuarded(String provider, String operation, HttpRequest req) throws Exception {
+        if (resilience == null) {
+            return httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+        }
+        return resilience.execute(provider, operation, () -> httpClient.send(req, HttpResponse.BodyHandlers.ofString()));
     }
 
     private void markOnDemandNegative(UUID itemId) {
