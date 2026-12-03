@@ -1,7 +1,10 @@
 package com.mangashelf.external;
 
+import com.mangashelf.config.ExternalHttpClients;
 import com.mangashelf.config.ProviderResilienceGuard;
 import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
@@ -22,6 +25,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** API 层直链识别、MacCMS player_aaaa 同步秒解与签名缓存新鲜窗口单测。 */
 class FastPlaybackResolverTest {
+
+    private ExternalHttpClients httpClients;
+    private FastPlaybackResolver resolver;
+
+    @BeforeEach
+    void setUp() {
+        httpClients = new ExternalHttpClients();
+        resolver = new FastPlaybackResolver(httpClients);
+    }
+
+    @AfterEach
+    void tearDown() {
+        httpClients.close();
+    }
 
     @Test
     void detectsDirectVideoUrlsAccurately() {
@@ -63,7 +80,7 @@ class FastPlaybackResolverTest {
         });
         server.start();
         try {
-            var resolved = FastPlaybackResolver.tryResolveMacCms(
+            var resolved = resolver.tryResolveMacCms(
                     "http://127.0.0.1:" + port + "/vodplay/1-1-1.html", null, null);
             assertTrue(resolved.isPresent());
             assertEquals("mp4", resolved.get().playKind());
@@ -91,7 +108,7 @@ class FastPlaybackResolverTest {
         try {
             String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/slow";
             assertTimeout(Duration.ofSeconds(9),
-                    () -> assertTrue(FastPlaybackResolver.tryResolveMacCms(url, null, null).isEmpty()));
+                    () -> assertTrue(resolver.tryResolveMacCms(url, null, null).isEmpty()));
         } finally {
             release.countDown();
             server.stop(0);
@@ -126,12 +143,12 @@ class FastPlaybackResolverTest {
             String provider = FastPlaybackResolver.providerKey(base);
             assertEquals("playback:127.0.0.1", provider);
             for (String path : new String[]{"/head-failure", "/page-failure"}) {
-                assertTrue(FastPlaybackResolver.tryResolveMacCms(base + path, null, null,
+                assertTrue(resolver.tryResolveMacCms(base + path, null, null,
                         System.nanoTime() + Duration.ofSeconds(2).toNanos(), guard, provider).isEmpty());
             }
             assertEquals(ProviderResilienceGuard.CircuitState.OPEN, guard.circuitState(provider));
             assertEquals(3, requests.get());
-            assertTimeout(Duration.ofMillis(500), () -> assertTrue(FastPlaybackResolver.tryResolveMacCms(
+            assertTimeout(Duration.ofMillis(500), () -> assertTrue(resolver.tryResolveMacCms(
                     base + "/page-failure", null, null, System.nanoTime() + Duration.ofSeconds(6).toNanos(),
                     guard, provider).isEmpty()));
             assertEquals(3, requests.get());
@@ -170,7 +187,7 @@ class FastPlaybackResolverTest {
         try {
             String provider = FastPlaybackResolver.providerKey(base);
             for (int i = 0; i < 4; i++) {
-                assertTrue(FastPlaybackResolver.tryResolveMacCms(base + "/healthy", null, null,
+                assertTrue(resolver.tryResolveMacCms(base + "/healthy", null, null,
                         System.nanoTime() + Duration.ofMillis(25).toNanos(), meteredGuard, provider).isEmpty());
             }
             assertEquals(com.mangashelf.config.ProviderResilienceGuard.CircuitState.CLOSED,
@@ -178,7 +195,7 @@ class FastPlaybackResolverTest {
             assertEquals(4.0, registry.get("mangashelf.provider.calls.total")
                     .tag("provider", provider).tag("outcome", "budget_exhausted").counter().count());
 
-            var normal = FastPlaybackResolver.tryResolveMacCms(base + "/healthy", null, null,
+            var normal = resolver.tryResolveMacCms(base + "/healthy", null, null,
                     System.nanoTime() + Duration.ofSeconds(5).toNanos(), meteredGuard, provider);
             assertTrue(normal.isPresent());
             assertEquals(finalMp4, normal.get().playUrl());
@@ -214,7 +231,7 @@ class FastPlaybackResolverTest {
         try {
             String provider = FastPlaybackResolver.providerKey(base);
             // 1. 503 触发熔断 OPEN
-            assertTrue(FastPlaybackResolver.tryResolveMacCms(base + "/ep", null, null,
+            assertTrue(resolver.tryResolveMacCms(base + "/ep", null, null,
                     System.nanoTime() + Duration.ofSeconds(2).toNanos(), guard, provider).isEmpty());
             assertEquals(com.mangashelf.config.ProviderResilienceGuard.CircuitState.OPEN, guard.circuitState(provider));
 
@@ -222,14 +239,14 @@ class FastPlaybackResolverTest {
             clock.addAndGet(10_001L);
             assertEquals(com.mangashelf.config.ProviderResilienceGuard.CircuitState.HALF_OPEN, guard.circuitState(provider));
             statusToReturn.set(403);
-            assertTrue(FastPlaybackResolver.tryResolveMacCms(base + "/ep", null, null,
+            assertTrue(resolver.tryResolveMacCms(base + "/ep", null, null,
                     System.nanoTime() + Duration.ofSeconds(2).toNanos(), guard, provider).isEmpty());
             assertEquals(com.mangashelf.config.ProviderResilienceGuard.CircuitState.HALF_OPEN, guard.circuitState(provider),
                     "半开探针收到 403 不应误判成功关闭断路器");
 
             // 3. 半开探针收到 429（上游限流）应重新熔断 OPEN
             statusToReturn.set(429);
-            assertTrue(FastPlaybackResolver.tryResolveMacCms(base + "/ep", null, null,
+            assertTrue(resolver.tryResolveMacCms(base + "/ep", null, null,
                     System.nanoTime() + Duration.ofSeconds(2).toNanos(), guard, provider).isEmpty());
             assertEquals(com.mangashelf.config.ProviderResilienceGuard.CircuitState.OPEN, guard.circuitState(provider),
                     "半开探针收到 429 应重新熔断");

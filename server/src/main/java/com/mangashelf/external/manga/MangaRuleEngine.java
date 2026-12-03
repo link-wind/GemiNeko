@@ -1,11 +1,15 @@
 package com.mangashelf.external.manga;
 
 import com.jayway.jsonpath.JsonPath;
+import com.mangashelf.config.ExternalHttpClients;
+import com.mangashelf.config.ProviderResilienceGuard;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -21,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -40,18 +45,34 @@ public class MangaRuleEngine {
 
     private final ObjectMapper objectMapper;
     private final Map<String, MangaPageDecoder> decoders;
-    private final HttpClient httpClient = HttpClient.newBuilder()
-            .connectTimeout(HTTP_TIMEOUT).build();
+    private final HttpClient httpClient;
+    private final ProviderResilienceGuard resilience;
 
     /** 详情解析缓存：作品页体积大（腾讯约 1~2.5MB），TTL 10 分钟。 */
     private final BoundedTtlCache<String> detailCache = new BoundedTtlCache<>(64);
 
-    public MangaRuleEngine(ObjectMapper objectMapper, List<MangaPageDecoder> decoderBeans) {
+    @Autowired
+    public MangaRuleEngine(ObjectMapper objectMapper, List<MangaPageDecoder> decoderBeans,
+                           ExternalHttpClients httpClients,
+                           ObjectProvider<ProviderResilienceGuard> resilienceProvider) {
+        this(objectMapper, decoderBeans,
+                httpClients.client(HTTP_TIMEOUT, HttpClient.Redirect.NEVER),
+                resilienceProvider == null ? null : resilienceProvider.getIfAvailable());
+    }
+
+    MangaRuleEngine(ObjectMapper objectMapper, List<MangaPageDecoder> decoderBeans) {
+        this(objectMapper, decoderBeans, (HttpClient) null, (ProviderResilienceGuard) null);
+    }
+
+    MangaRuleEngine(ObjectMapper objectMapper, List<MangaPageDecoder> decoderBeans,
+                    HttpClient httpClient, ProviderResilienceGuard resilience) {
         this.objectMapper = objectMapper;
         this.decoders = new LinkedHashMap<>();
         for (MangaPageDecoder d : decoderBeans) {
             decoders.put(d.name(), d);
         }
+        this.httpClient = httpClient;
+        this.resilience = resilience;
     }
 
     // ── 榜单 / 搜索 ──
@@ -457,7 +478,11 @@ public class MangaRuleEngine {
      * 携带最新版本号，见 V17）：GET 自举 URL → JSONPath 取版本 → 注入 header。
      */
     private String fetchText(String url, JsonNode headers, JsonNode bootstrap) throws Exception {
-        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url))
+        if (httpClient == null) {
+            throw new IllegalStateException("MangaRuleEngine HttpClient 未初始化");
+        }
+        URI uri = URI.create(url);
+        HttpRequest.Builder b = HttpRequest.newBuilder(uri)
                 .timeout(HTTP_TIMEOUT).GET();
         if (headers != null) {
             for (Map.Entry<String, JsonNode> e : headers.properties()) {
@@ -474,11 +499,20 @@ public class MangaRuleEngine {
                 }
             }
         }
-        HttpResponse<String> resp = httpClient.send(b.build(), HttpResponse.BodyHandlers.ofString());
+        HttpRequest req = b.build();
+        HttpResponse<String> resp = resilience != null
+                ? resilience.executeHttp(providerKey(uri), "fetch",
+                        () -> httpClient.send(req, HttpResponse.BodyHandlers.ofString()))
+                : httpClient.send(req, HttpResponse.BodyHandlers.ofString());
         if (resp.statusCode() != 200) {
             throw new IllegalStateException("上游 HTTP " + resp.statusCode());
         }
         return resp.body();
+    }
+
+    static String providerKey(URI uri) {
+        String host = uri == null ? null : uri.getHost();
+        return "manga-rule:" + (host == null || host.isBlank() ? "unknown" : host.toLowerCase(Locale.ROOT));
     }
 
     /** 自举版本号：GET bootstrap.url → JSONPath 取版本，缓存 1 小时。 */

@@ -1,7 +1,10 @@
 package com.mangashelf.external.manga;
 
 import com.jayway.jsonpath.JsonPath;
-import org.springframework.http.HttpHeaders;
+import com.mangashelf.config.ExternalHttpClients;
+import com.mangashelf.config.ProviderResilienceGuard;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 
@@ -22,8 +25,20 @@ import java.util.Map;
 @Component
 public class TencentPlainDecoder implements MangaPageDecoder {
 
-    private final HttpClient httpClient = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(12)).build();
+    private final HttpClient httpClient;
+    private final ProviderResilienceGuard resilience;
+
+    @Autowired
+    public TencentPlainDecoder(ExternalHttpClients httpClients,
+                               ObjectProvider<ProviderResilienceGuard> resilienceProvider) {
+        this(httpClients.client(Duration.ofSeconds(12), HttpClient.Redirect.NEVER),
+                resilienceProvider == null ? null : resilienceProvider.getIfAvailable());
+    }
+
+    TencentPlainDecoder(HttpClient httpClient, ProviderResilienceGuard resilience) {
+        this.httpClient = httpClient;
+        this.resilience = resilience;
+    }
 
     @Override
     public String name() {
@@ -43,7 +58,10 @@ public class TencentPlainDecoder implements MangaPageDecoder {
                                 + "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"))
                 .header("Referer", "https://m.ac.qq.com/")
                 .GET().build();
-        HttpResponse<String> resp = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> resp = resilience != null
+                ? resilience.executeHttp("tencent", "decode_pages",
+                        () -> httpClient.send(request, HttpResponse.BodyHandlers.ofString()))
+                : httpClient.send(request, HttpResponse.BodyHandlers.ofString());
         if (resp.statusCode() != 200) {
             throw new IllegalStateException("腾讯动漫章节 HTTP " + resp.statusCode());
         }

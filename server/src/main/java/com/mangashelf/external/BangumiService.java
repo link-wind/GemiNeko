@@ -1,8 +1,10 @@
 package com.mangashelf.external;
 
+import com.mangashelf.config.ExternalHttpClients;
 import com.mangashelf.config.HotspotCache;
 import com.mangashelf.config.MangaShelfProperties;
 import com.mangashelf.config.ProviderResilienceGuard;
+import com.mangashelf.config.ProviderUnavailableException;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,8 +18,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.ProxySelector;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -100,15 +100,17 @@ public class BangumiService {
     public BangumiService(MangaShelfProperties props, BangumiRepository repo, ObjectMapper objectMapper,
                           CatalogItemWriter itemWriter, ExternalCatalogRepository catalogItems,
                           HotspotCache hotspotCache, CoverCacheService coverCache,
+                          ExternalHttpClients httpClients,
                           ObjectProvider<ProviderResilienceGuard> resilienceProvider) {
         this(props, repo, objectMapper, itemWriter, catalogItems, hotspotCache, coverCache,
+                resolveClient(props, httpClients),
                 resilienceProvider == null ? null : resilienceProvider.getIfAvailable());
     }
 
     BangumiService(MangaShelfProperties props, BangumiRepository repo, ObjectMapper objectMapper,
                    CatalogItemWriter itemWriter, ExternalCatalogRepository catalogItems,
                    HotspotCache hotspotCache, CoverCacheService coverCache,
-                   ProviderResilienceGuard resilience) {
+                   HttpClient httpClient, ProviderResilienceGuard resilience) {
         this.props = props;
         this.repo = repo;
         this.objectMapper = objectMapper;
@@ -116,45 +118,35 @@ public class BangumiService {
         this.catalogItems = catalogItems;
         this.hotspotCache = hotspotCache;
         this.coverCache = coverCache;
+        this.httpClient = httpClient;
         this.resilience = resilience;
-        var cfg = props.bangumi();
-        var builder = HttpClient.newBuilder().connectTimeout(TIMEOUT)
-                .followRedirects(HttpClient.Redirect.NORMAL);
-        if (cfg != null && cfg.proxy() != null && !cfg.proxy().isBlank()) {
-            var uri = resolveProxyUri(cfg.proxy());
-            builder.proxy(ProxySelector.of(new InetSocketAddress(uri.getHost(),
-                    uri.getPort() == -1 ? 80 : uri.getPort())));
-            log.info("Bangumi HTTP via proxy {}", uri);
-        }
-        this.httpClient = builder.build();
     }
 
     /** 兼容既有测试构造器。 */
     BangumiService(MangaShelfProperties props, BangumiRepository repo, ObjectMapper objectMapper,
                    CatalogItemWriter itemWriter, ExternalCatalogRepository catalogItems,
                    HotspotCache hotspotCache) {
-        this(props, repo, objectMapper, itemWriter, catalogItems, hotspotCache, null, (ProviderResilienceGuard) null);
+        this(props, repo, objectMapper, itemWriter, catalogItems, hotspotCache, null,
+                (HttpClient) null, (ProviderResilienceGuard) null);
+    }
+
+    private static HttpClient resolveClient(MangaShelfProperties props, ExternalHttpClients httpClients) {
+        var cfg = props == null ? null : props.bangumi();
+        String proxy = cfg == null ? null : cfg.proxy();
+        if (proxy != null && !proxy.isBlank()) {
+            log.info("Bangumi HTTP via configured proxy");
+        }
+        return httpClients.optionalHttpProxy(proxy, TIMEOUT, HttpClient.Redirect.NORMAL);
     }
 
     @PreDestroy
     void shutdown() {
         warmupExecutor.shutdownNow();
-        httpClient.close();
     }
 
     /** 容器内若配置了宿主机回环代理（127.0.0.1/localhost），自动改写为 host.docker.internal 防止必挂。 */
     static URI resolveProxyUri(String rawProxy) {
-        URI uri = URI.create(rawProxy.trim());
-        String host = uri.getHost();
-        if (host != null && ("127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host))
-                && Files.exists(Path.of("/.dockerenv"))) {
-            URI rewritten = URI.create(rawProxy.trim().replaceFirst("(?i)127\\.0\\.0\\.1|localhost",
-                    "host.docker.internal"));
-            log.warn("Bangumi proxy {} points to loopback inside Docker container; rewriting to {}",
-                    uri, rewritten);
-            return rewritten;
-        }
-        return uri;
+        return ExternalHttpClients.resolveOptionalProxyUri(rawProxy, Files.exists(Path.of("/.dockerenv")));
     }
 
     // ── 公开 DTO ──
@@ -204,7 +196,7 @@ public class BangumiService {
 
     /** 拉取本季日历并 upsert 缓存；返回条数。 */
     public int syncCalendar() throws Exception {
-        JsonNode weeks = get("https://api.bgm.tv/calendar");
+        JsonNode weeks = get("sync:bangumi", "https://api.bgm.tv/calendar");
         int n = 0;
         for (JsonNode week : weeks) {
             int weekday = week.path("weekday").path("id").asInt();
@@ -265,7 +257,7 @@ public class BangumiService {
                             try {
                                 permits.acquire();
                                 try {
-                                    fetchCover(sid, "large");
+                                    fetchCover(sid, "large", true);
                                 } finally {
                                     permits.release();
                                 }
@@ -281,7 +273,7 @@ public class BangumiService {
                 for (long sid : repo.findCalendarBannerWarmupSubjectIds()) {
                     if (!coverCache.isCached("bangumi-banner", sid + "-banner")) {
                         try {
-                            fetchBanner(sid);
+                            fetchBanner(sid, true);
                         } catch (Exception ignored) {
                             // 单张横幅预热失败不影响其他条目
                         }
@@ -301,43 +293,57 @@ public class BangumiService {
     // ── 封面与横幅代理 ──
 
     public Cover fetchCover(long subjectId, String size) throws Exception {
+        return fetchCover(subjectId, size, false);
+    }
+
+    private Cover fetchCover(long subjectId, String size, boolean background) throws Exception {
         String sz = normalizeCoverSize(size);
         if (coverCache != null) {
             CoverCacheService.CoverData data = coverCache.getOrFetch(
-                    "bangumi", subjectId + "-" + sz, () -> fetchCoverRemoteQuietly(subjectId, sz));
+                    "bangumi", subjectId + "-" + sz, () -> fetchCoverRemoteQuietly(subjectId, sz, background));
             return data == null ? null : new Cover(data.bytes(), data.contentType());
         }
-        return fetchCoverRemote(subjectId, sz);
+        return fetchCoverRemote(subjectId, sz, background);
     }
 
     /** 横幅代理：按 subjectId 取高清宽幅 Banner（仅读库内白名单域名 banner_url，防 SSRF）。 */
     public Cover fetchBanner(long subjectId) throws Exception {
-        if (coverCache != null) {
-            CoverCacheService.CoverData data = coverCache.getOrFetch(
-                    "bangumi-banner", subjectId + "-banner", () -> fetchBannerRemoteQuietly(subjectId));
-            return data == null ? null : new Cover(data.bytes(), data.contentType());
-        }
-        return fetchBannerRemote(subjectId);
+        return fetchBanner(subjectId, false);
     }
 
-    private CoverCacheService.CoverData fetchBannerRemoteQuietly(long subjectId) {
+    private Cover fetchBanner(long subjectId, boolean background) throws Exception {
+        if (coverCache != null) {
+            CoverCacheService.CoverData data = coverCache.getOrFetch(
+                    "bangumi-banner", subjectId + "-banner", () -> fetchBannerRemoteQuietly(subjectId, background));
+            return data == null ? null : new Cover(data.bytes(), data.contentType());
+        }
+        return fetchBannerRemote(subjectId, background);
+    }
+
+    private CoverCacheService.CoverData fetchBannerRemoteQuietly(long subjectId, boolean background) {
         try {
-            Cover c = fetchBannerRemote(subjectId);
+            Cover c = fetchBannerRemote(subjectId, background);
             return c == null ? null : new CoverCacheService.CoverData(c.bytes(), c.contentType());
+        } catch (ProviderUnavailableException e) {
+            throw e;
         } catch (Exception e) {
             log.warn("bangumi banner fetch failed for {}: {}", subjectId, e.getMessage());
             return null;
         }
     }
 
-    private Cover fetchBannerRemote(long subjectId) throws Exception {
+    private Cover fetchBannerRemote(long subjectId, boolean background) throws Exception {
         String url = repo.findBannerUrl(subjectId).map(String::trim).orElse(null);
         if (url == null) return null;
-        if (!BangumiTitleMatcher.isAllowedMediaImageUrl(url) || !CoverCacheService.isSafePublicHttpUri(URI.create(url))) {
+        URI uri = URI.create(url);
+        if (!BangumiTitleMatcher.isAllowedMediaImageUrl(url) || !CoverCacheService.isSafePublicHttpUri(uri)) {
             log.warn("rejected non-allowlisted banner url for subject {}", subjectId);
             return null;
         }
-        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+        String providerKey = background
+                ? CoverCacheService.syncCoverProviderKey(uri)
+                : CoverCacheService.coverProviderKey(uri);
+        HttpRequest request = HttpRequest.newBuilder(uri)
                 .timeout(Duration.ofSeconds(10))
                 .header("User-Agent", UA)
                 .header("Accept", "image/avif,image/webp,image/*,*/*;q=0.8")
@@ -345,7 +351,7 @@ public class BangumiService {
         Exception lastErr = null;
         for (int attempt = 1; attempt <= 2; attempt++) {
             try {
-                HttpResponse<byte[]> resp = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
+                HttpResponse<byte[]> resp = sendGuardedBytes(providerKey, "bangumi_banner", request);
                 if (resp.statusCode() != 200) return null;
                 String ct = resp.headers().firstValue("content-type").orElse("image/jpeg")
                         .split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
@@ -354,8 +360,11 @@ public class BangumiService {
                     return null;
                 }
                 return new Cover(body, ct);
+            } catch (ProviderUnavailableException e) {
+                throw e;
             } catch (IOException e) {
                 lastErr = e;
+                if (isCircuitOpen(providerKey)) break;
                 if (attempt < 2) Thread.sleep(200);
             }
         }
@@ -372,17 +381,19 @@ public class BangumiService {
         };
     }
 
-    private CoverCacheService.CoverData fetchCoverRemoteQuietly(long subjectId, String size) {
+    private CoverCacheService.CoverData fetchCoverRemoteQuietly(long subjectId, String size, boolean background) {
         try {
-            Cover c = fetchCoverRemote(subjectId, size);
+            Cover c = fetchCoverRemote(subjectId, size, background);
             return c == null ? null : new CoverCacheService.CoverData(c.bytes(), c.contentType());
+        } catch (ProviderUnavailableException e) {
+            throw e;
         } catch (Exception e) {
             log.warn("bangumi cover fetch failed for {}-{}: {}", subjectId, size, e.getMessage());
             return null;
         }
     }
 
-    private Cover fetchCoverRemote(long subjectId, String size) throws Exception {
+    private Cover fetchCoverRemote(long subjectId, String size, boolean background) throws Exception {
         String url = repo.findCoverUrl(subjectId).orElse(null);
         if (url == null) return null;
         if (url.startsWith("http://lain.bgm.tv")) {
@@ -395,7 +406,11 @@ public class BangumiService {
             default -> "m";
         };
         url = url.replaceFirst("/pic/cover/[lmcs]/", "/pic/cover/" + seg + "/");
-        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+        URI uri = URI.create(url);
+        String providerKey = background
+                ? CoverCacheService.syncCoverProviderKey(uri)
+                : CoverCacheService.coverProviderKey(uri);
+        HttpRequest request = HttpRequest.newBuilder(uri)
                 .timeout(Duration.ofSeconds(10))
                 .header("User-Agent", UA)
                 .header("Accept", "image/avif,image/webp,image/*,*/*;q=0.8")
@@ -403,12 +418,15 @@ public class BangumiService {
         Exception lastErr = null;
         for (int attempt = 1; attempt <= 2; attempt++) {
             try {
-                HttpResponse<byte[]> resp = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
+                HttpResponse<byte[]> resp = sendGuardedBytes(providerKey, "bangumi_cover", request);
                 if (resp.statusCode() != 200) return null;
                 String ct = resp.headers().firstValue("content-type").orElse("image/jpeg");
                 return new Cover(resp.body(), ct);
+            } catch (ProviderUnavailableException e) {
+                throw e;
             } catch (IOException e) {
                 lastErr = e;
+                if (isCircuitOpen(providerKey)) break;
                 if (attempt < 2) Thread.sleep(200);
             }
         }
@@ -477,6 +495,9 @@ public class BangumiService {
                 }
                 try {
                     if (attachViaSearch(source, s.id(), s.nameCn(), s.name())) viaSearch++;
+                } catch (ProviderUnavailableException e) {
+                    log.warn("bangumi reverse search aborted due to resilience guard: {}", e.getMessage());
+                    break;
                 } catch (Exception e) {
                     log.warn("bangumi reverse search failed for {}: {}", s.id(), e.getMessage());
                 }
@@ -499,10 +520,11 @@ public class BangumiService {
             if (keyword == null || keyword.isBlank()) continue;
             String url = source.baseUrl() + "/api.php/provide/vod/?ac=videolist&wd="
                     + URLEncoder.encode(keyword, StandardCharsets.UTF_8);
-            HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+            URI uri = URI.create(url);
+            HttpRequest request = HttpRequest.newBuilder(uri)
                     .timeout(Duration.ofSeconds(8))
                     .header("User-Agent", UA).GET().build();
-            HttpResponse<String> resp = sendGuarded("maccms", "reverse_search", request);
+            HttpResponse<String> resp = sendGuarded(CatalogSyncHandler.syncProviderKey(uri), "reverse_search", request);
             if (resp.statusCode() != 200) continue;
             JsonNode d = objectMapper.readTree(resp.body());
             if (d.path("code").asInt(0) != 1) continue;
@@ -564,10 +586,14 @@ public class BangumiService {
         for (int i = 0; i < subjectIds.size(); i++) {
             long sid = subjectIds.get(i);
             try {
-                JsonNode detail = get("https://api.bgm.tv/v0/subjects/" + sid);
+                JsonNode detail = get("sync:bangumi", "https://api.bgm.tv/v0/subjects/" + sid);
                 EnrichedDetail parsed = BangumiTitleMatcher.parseV0SubjectDetail(detail);
                 repo.updateSubjectEnrichedMetadata(sid, parsed);
                 enriched++;
+            } catch (ProviderUnavailableException e) {
+                failed++;
+                log.warn("bangumi v0 enrich aborted due to resilience guard: {}", e.getMessage());
+                break;
             } catch (Exception e) {
                 failed++;
                 log.warn("bangumi v0 enrich failed for {}: {}", sid, e.getMessage());
@@ -608,7 +634,7 @@ public class BangumiService {
         Exception lastErr = null;
         for (String url : BANGUMI_DATA_URLS) {
             try {
-                root = get(url);
+                root = get("sync:bangumi-data", url);
                 break;
             } catch (Exception e) {
                 lastErr = e;
@@ -657,12 +683,16 @@ public class BangumiService {
             return existing.join();
         }
         try {
-            OnDemandEnrichResult result = performOnDemandEnrich(itemId, trimmed);
+            OnDemandEnrichResult result = performOnDemandEnrich(itemId, trimmed, false);
             if (result == null) {
                 markOnDemandNegative(itemId);
             }
             created.complete(result);
             return result;
+        } catch (ProviderUnavailableException e) {
+            log.debug("on-demand HD enrich short-circuited for {} ({}): {}", itemId, trimmed, e.getMessage());
+            created.complete(null);
+            return null;
         } catch (Exception e) {
             log.debug("on-demand HD enrich failed for {} ({}): {}", itemId, trimmed, e.getMessage());
             markOnDemandNegative(itemId);
@@ -673,15 +703,18 @@ public class BangumiService {
         }
     }
 
-    private OnDemandEnrichResult performOnDemandEnrich(UUID itemId, String itemName) {
+    private OnDemandEnrichResult performOnDemandEnrich(UUID itemId, String itemName, boolean background) {
+        String bgmProvider = background ? "sync:bangumi" : "bangumi";
+        String aniProvider = background ? "sync:anilist" : "anilist";
+        ProviderUnavailableException circuitErr = null;
         try {
-            List<Subject> candidates = searchAnimeWithTimeout(itemName, ON_DEMAND_TIMEOUT);
+            List<Subject> candidates = searchAnimeWithTimeout(bgmProvider, itemName, ON_DEMAND_TIMEOUT);
             Subject best = BangumiTitleMatcher.pickBestBangumiSubject(itemName, candidates);
             if (best != null && best.subjectId() > 0 && best.coverUrl() != null && !best.coverUrl().isBlank()) {
                 Subject toSave = best;
                 EnrichedDetail v0 = null;
                 try {
-                    JsonNode detail = getWithTimeout("https://api.bgm.tv/v0/subjects/" + best.subjectId(), ON_DEMAND_TIMEOUT);
+                    JsonNode detail = getWithTimeout(bgmProvider, "https://api.bgm.tv/v0/subjects/" + best.subjectId(), ON_DEMAND_TIMEOUT);
                     v0 = BangumiTitleMatcher.parseV0SubjectDetail(detail);
                     String detailCover = BangumiTitleMatcher.pickImage(detail.path("images"));
                     toSave = new Subject(
@@ -706,12 +739,15 @@ public class BangumiService {
                 hotspotCache.invalidate(HotspotCacheKeys.ANIME_TOP_GENRES);
                 return new OnDemandEnrichResult(best.subjectId(), null);
             }
+        } catch (ProviderUnavailableException e) {
+            circuitErr = e;
+            log.debug("bangumi on-demand search short-circuited for {}: {}", itemName, e.getMessage());
         } catch (Exception e) {
             log.debug("bangumi on-demand search skipped for {}: {}", itemName, e.getMessage());
         }
 
         try {
-            AniListMedia media = queryAniListMedia(ON_DEMAND_TIMEOUT, itemName);
+            AniListMedia media = queryAniListMedia(aniProvider, ON_DEMAND_TIMEOUT, itemName);
             if (media != null && media.coverExtraLarge() != null && !media.coverExtraLarge().isBlank()) {
                 repo.updateCatalogHdCoverUrl(itemId, media.coverExtraLarge());
                 if (coverCache != null) {
@@ -720,8 +756,14 @@ public class BangumiService {
                 hotspotCache.invalidatePrefix(HotspotCacheKeys.CATALOG);
                 return new OnDemandEnrichResult(null, media.coverExtraLarge());
             }
+        } catch (ProviderUnavailableException e) {
+            circuitErr = e;
+            log.debug("anilist on-demand cover short-circuited for {}: {}", itemName, e.getMessage());
         } catch (Exception e) {
             log.debug("anilist on-demand cover skipped for {}: {}", itemName, e.getMessage());
+        }
+        if (circuitErr != null) {
+            throw circuitErr;
         }
         return null;
     }
@@ -738,16 +780,19 @@ public class BangumiService {
                 BangumiRepository.SubjectNameRow s = subjects.get(i);
                 bannersChecked++;
                 try {
-                    AniListMedia media = queryAniListMedia(Duration.ofSeconds(8), s.name(), s.nameCn());
+                    AniListMedia media = queryAniListMedia("sync:anilist", Duration.ofSeconds(8), s.name(), s.nameCn());
                     if (media != null && media.bannerImage() != null && !media.bannerImage().isBlank()) {
                         repo.updateSubjectBannerUrl(s.id(), media.bannerImage());
                         bannersFilled++;
                         try {
-                            fetchBanner(s.id());
+                            fetchBanner(s.id(), true);
                         } catch (Exception ignored) {
                             // 预热失败不影响入库，前台访问时会按需再拉
                         }
                     }
+                } catch (ProviderUnavailableException e) {
+                    log.warn("anilist banner batch aborted due to resilience guard: {}", e.getMessage());
+                    break;
                 } catch (Exception e) {
                     log.debug("anilist banner batch failed for {}: {}", s.id(), e.getMessage());
                 }
@@ -770,13 +815,22 @@ public class BangumiService {
             for (int i = 0; i < items.size(); i++) {
                 BangumiRepository.CatalogNameRow c = items.get(i);
                 catalogChecked++;
-                OnDemandEnrichResult res = enrichCatalogItemOnDemand(c.id(), c.name());
-                if (res != null) {
-                    if (res.bangumiSubjectId() != null) {
-                        catalogLinkedBangumi++;
-                    } else if (res.hdCoverUrl() != null) {
-                        catalogFilledHdCover++;
+                try {
+                    OnDemandEnrichResult res = performOnDemandEnrich(c.id(), c.name(), true);
+                    if (res != null) {
+                        if (res.bangumiSubjectId() != null) {
+                            catalogLinkedBangumi++;
+                        } else if (res.hdCoverUrl() != null) {
+                            catalogFilledHdCover++;
+                        }
                     }
+                } catch (ProviderUnavailableException e) {
+                    if (isCircuitOpen("sync:bangumi") && isCircuitOpen("sync:anilist")) {
+                        log.warn("catalog HD batch aborted: sync:bangumi and sync:anilist circuits are open");
+                        break;
+                    }
+                } catch (Exception e) {
+                    log.debug("catalog HD batch failed for {}: {}", c.id(), e.getMessage());
                 }
                 if (i + 1 < items.size()) {
                     try {
@@ -799,6 +853,10 @@ public class BangumiService {
     }
 
     AniListMedia queryAniListMedia(Duration timeout, String... rawKeywords) throws Exception {
+        return queryAniListMedia("anilist", timeout, rawKeywords);
+    }
+
+    private AniListMedia queryAniListMedia(String provider, Duration timeout, String... rawKeywords) throws Exception {
         List<String> queries = new ArrayList<>();
         for (String kw : rawKeywords) {
             if (kw != null && !kw.isBlank()) {
@@ -823,8 +881,12 @@ public class BangumiService {
                     .header("Accept", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload)))
                     .build();
-            HttpResponse<String> resp = sendGuarded("anilist", "graphql", req);
+            HttpResponse<String> resp = sendGuarded(provider, "graphql", req);
             if (resp.statusCode() == 429) {
+                if (isCircuitOpen(provider)) {
+                    throw new ProviderUnavailableException(provider, "CIRCUIT_OPEN",
+                            provider + " 限流触发熔断，停止退避等待。");
+                }
                 log.warn("AniList rate limited (429), backing off 4s");
                 Thread.sleep(4000);
                 continue;
@@ -898,6 +960,10 @@ public class BangumiService {
     // ── 内部 HTTP 与负缓存 ──
 
     private List<Subject> searchAnimeWithTimeout(String keyword, Duration timeout) throws Exception {
+        return searchAnimeWithTimeout("bangumi", keyword, timeout);
+    }
+
+    private List<Subject> searchAnimeWithTimeout(String provider, String keyword, Duration timeout) throws Exception {
         var body = objectMapper.createObjectNode();
         body.put("keyword", keyword);
         body.set("filter", objectMapper.createObjectNode().set("type", objectMapper.createArrayNode().add(2)));
@@ -908,7 +974,7 @@ public class BangumiService {
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
                 .build();
-        HttpResponse<String> resp = sendGuarded("bangumi", "search", request);
+        HttpResponse<String> resp = sendGuarded(provider, "search", request);
         if (resp.statusCode() != 200) {
             throw new IllegalStateException("Bangumi 搜索 HTTP " + resp.statusCode());
         }
@@ -926,13 +992,13 @@ public class BangumiService {
         return out;
     }
 
-    private JsonNode getWithTimeout(String url, Duration timeout) throws Exception {
+    private JsonNode getWithTimeout(String provider, String url, Duration timeout) throws Exception {
         HttpRequest req = HttpRequest.newBuilder(URI.create(url))
                 .timeout(timeout)
                 .header("User-Agent", UA)
                 .header("Accept", "application/json")
                 .GET().build();
-        HttpResponse<String> resp = sendGuarded("bangumi", "get", req);
+        HttpResponse<String> resp = sendGuarded(provider, "get", req);
         if (resp.statusCode() != 200) {
             throw new IllegalStateException("Bangumi HTTP " + resp.statusCode());
         }
@@ -945,11 +1011,11 @@ public class BangumiService {
     }
 
     /** GET + 一次重试：代理链路偶发连接超时（实测），重试显著提高同步成功率。 */
-    private JsonNode get(String url) throws Exception {
+    private JsonNode get(String provider, String url) throws Exception {
         Exception last = null;
         for (int attempt = 1; attempt <= 2; attempt++) {
             try {
-                HttpResponse<String> resp = sendGuarded("bangumi", "get", requestBuilder(url).GET().build());
+                HttpResponse<String> resp = sendGuarded(provider, "get", requestBuilder(url).GET().build());
                 if (resp.statusCode() != 200) {
                     throw new IllegalStateException("Bangumi HTTP " + resp.statusCode());
                 }
@@ -957,17 +1023,41 @@ public class BangumiService {
             } catch (IOException e) {
                 last = e;
                 log.warn("bangumi request attempt {} failed: {}", attempt, e.getMessage());
-                Thread.sleep(1000);
+                if (isCircuitOpen(provider)) {
+                    break;
+                }
+                if (attempt < 2) {
+                    Thread.sleep(1000);
+                }
             }
         }
         throw last != null ? last : new IllegalStateException("Bangumi request failed");
     }
 
+    private boolean isCircuitOpen(String provider) {
+        return resilience != null
+                && resilience.circuitState(provider) == ProviderResilienceGuard.CircuitState.OPEN;
+    }
+
     private HttpResponse<String> sendGuarded(String provider, String operation, HttpRequest req) throws Exception {
+        if (httpClient == null) {
+            throw new IllegalStateException("BangumiService HttpClient 未初始化");
+        }
         if (resilience == null) {
             return httpClient.send(req, HttpResponse.BodyHandlers.ofString());
         }
-        return resilience.execute(provider, operation, () -> httpClient.send(req, HttpResponse.BodyHandlers.ofString()));
+        return resilience.executeHttp(provider, operation, () -> httpClient.send(req, HttpResponse.BodyHandlers.ofString()));
+    }
+
+    private HttpResponse<byte[]> sendGuardedBytes(String provider, String operation, HttpRequest req) throws Exception {
+        if (httpClient == null) {
+            throw new IllegalStateException("BangumiService HttpClient 未初始化");
+        }
+        if (resilience == null) {
+            return httpClient.send(req, HttpResponse.BodyHandlers.ofByteArray());
+        }
+        return resilience.executeHttp(provider, operation,
+                () -> httpClient.send(req, HttpResponse.BodyHandlers.ofByteArray()));
     }
 
     private void markOnDemandNegative(UUID itemId) {

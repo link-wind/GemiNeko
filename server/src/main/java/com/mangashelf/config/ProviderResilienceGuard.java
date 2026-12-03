@@ -11,6 +11,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.io.IOException;
+import java.net.http.HttpResponse;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.concurrent.ConcurrentHashMap;
@@ -98,64 +100,13 @@ public class ProviderResilienceGuard {
     /** 调用方可缩短并发配额等待时间，零表示立即尝试。 */
     public <T> T execute(String provider, String operation, Duration maxAcquireWait,
                          CheckedSupplier<T> action) throws Exception {
-        String p = normalize(provider);
-        String op = normalize(operation);
-        long startNs = System.nanoTime();
-
-        if (!enabled) {
-            try {
-                T result = action.get();
-                recordCall(p, op, "success", startNs);
-                return result;
-            } catch (Exception e) {
-                recordCall(p, op, classifyOutcome(e), startNs);
-                throw e;
-            }
-        }
-
-        ProviderState state = stateOf(p);
-        boolean isHalfOpenProbe;
-        try {
-            isHalfOpenProbe = state.tryEnterCircuit(clock.millis(), p);
-        } catch (ProviderUnavailableException e) {
-            recordCall(p, op, "circuit_open", startNs);
-            throw e;
-        }
-
-        boolean acquired;
-        try {
-            long waitNanos = Math.min(TimeUnit.MILLISECONDS.toNanos(acquireTimeoutMs), maxAcquireWait.toNanos());
-            acquired = state.permits.tryAcquire(waitNanos, TimeUnit.NANOSECONDS);
-        } catch (InterruptedException ie) {
-            state.abortProbeIfNeeded(isHalfOpenProbe);
-            Thread.currentThread().interrupt();
-            recordCall(p, op, "interrupted", startNs);
-            throw ie;
-        }
-        if (!acquired) {
-            state.abortProbeIfNeeded(isHalfOpenProbe);
-            recordCall(p, op, "bulkhead_rejected", startNs);
-            throw new ProviderUnavailableException(p, "BULKHEAD_REJECTED",
-                    "外部源 " + p + " 并发配额已满，请稍后重试。");
-        }
-
-        try {
-            T result = action.get();
-            state.onSuccess(p);
-            recordCall(p, op, "success", startNs);
-            return result;
-        } catch (Exception e) {
-            String outcome = classifyOutcome(e);
-            if (countsAsUpstreamFailure(e)) {
-                state.onFailure(clock.millis(), p, e);
-            } else {
-                state.abortProbeIfNeeded(isHalfOpenProbe);
-            }
-            recordCall(p, op, outcome, startNs);
-            throw e;
-        } finally {
-            state.permits.release();
-        }
+        return runGuarded(provider, operation, maxAcquireWait, action,
+                (p, state, entry, result) -> {
+                    if (state != null) {
+                        state.onSuccess(entry, p);
+                    }
+                    return "success";
+                });
     }
 
     /** 执行受保护的外部源调用（面向抛出非受检异常的调用方）。 */
@@ -166,6 +117,117 @@ public class ProviderResilienceGuard {
             throw e;
         } catch (Exception e) {
             throw new IllegalStateException("provider call failed: " + provider + "/" + operation, e);
+        }
+    }
+
+    /**
+     * 执行受保护的外部 HTTP 调用并按状态码分类推进断路器（Wave 4-A）：
+     * - 2xx/3xx：记为成功并恢复断路器；
+     * - 429 与 5xx：记为上游故障并推进断路器，同时原样返回 {@link HttpResponse} 保留调用方退避/报错契约；
+     * - 其余 4xx（400/401/403/404 等）：不误触发熔断（半开探测释放探针位），记为 client_error 并原样返回 {@link HttpResponse}。
+     */
+    public <T> HttpResponse<T> executeHttp(String provider, String operation,
+                                           CheckedSupplier<HttpResponse<T>> action) throws Exception {
+        return executeHttp(provider, operation, Duration.ofMillis(acquireTimeoutMs), action);
+    }
+
+    public <T> HttpResponse<T> executeHttp(String provider, String operation, Duration maxAcquireWait,
+                                           CheckedSupplier<HttpResponse<T>> action) throws Exception {
+        return runGuarded(provider, operation, maxAcquireWait, () -> {
+            HttpResponse<T> resp = action.get();
+            if (resp == null) {
+                throw new IOException("upstream returned null HttpResponse");
+            }
+            return resp;
+        }, (p, state, entry, resp) -> {
+            int status = resp.statusCode();
+            String outcome = classifyHttpOutcome(status);
+            if (state != null) {
+                if (status == 429 || status >= 500) {
+                    state.onFailure(entry, clock.millis(), p, new IllegalStateException("HTTP " + status));
+                } else if (status >= 400) {
+                    state.abortProbeIfNeeded(entry);
+                } else {
+                    state.onSuccess(entry, p);
+                }
+            }
+            return outcome;
+        });
+    }
+
+    @FunctionalInterface
+    private interface ResultClassifier<T> {
+        String settle(String provider, ProviderState state, ProviderState.Entry entry, T result);
+    }
+
+    private <T> T runGuarded(String provider, String operation, Duration maxAcquireWait,
+                             CheckedSupplier<T> action, ResultClassifier<T> classifier) throws Exception {
+        String p = normalize(provider);
+        String op = normalize(operation);
+        long startNs = System.nanoTime();
+
+        if (!enabled) {
+            try {
+                T result = action.get();
+                recordCall(p, op, classifier.settle(p, null, null, result), startNs);
+                return result;
+            } catch (Exception e) {
+                recordCall(p, op, classifyOutcome(e), startNs);
+                throw e;
+            }
+        }
+
+        ProviderState state = stateOf(p);
+        ProviderState.Entry entry;
+        try {
+            entry = state.tryEnterCircuit(clock.millis(), p);
+        } catch (ProviderUnavailableException e) {
+            recordCall(p, op, "circuit_open", startNs);
+            throw e;
+        }
+
+        boolean acquired;
+        try {
+            long requestedNanos = maxAcquireWait == null
+                    ? TimeUnit.MILLISECONDS.toNanos(acquireTimeoutMs)
+                    : Math.max(0L, maxAcquireWait.toNanos());
+            long waitNanos = Math.min(TimeUnit.MILLISECONDS.toNanos(acquireTimeoutMs), requestedNanos);
+            acquired = state.permits.tryAcquire(waitNanos, TimeUnit.NANOSECONDS);
+        } catch (InterruptedException ie) {
+            state.abortProbeIfNeeded(entry);
+            Thread.currentThread().interrupt();
+            recordCall(p, op, "interrupted", startNs);
+            throw ie;
+        }
+        if (!acquired) {
+            state.abortProbeIfNeeded(entry);
+            recordCall(p, op, "bulkhead_rejected", startNs);
+            throw new ProviderUnavailableException(p, "BULKHEAD_REJECTED",
+                    "外部源 " + p + " 并发配额已满，请稍后重试。");
+        }
+
+        boolean settled = false;
+        try {
+            T result = action.get();
+            String outcome = classifier.settle(p, state, entry, result);
+            settled = true;
+            recordCall(p, op, outcome, startNs);
+            return result;
+        } catch (Exception e) {
+            String outcome = classifyOutcome(e);
+            if (countsAsUpstreamFailure(e)) {
+                state.onFailure(entry, clock.millis(), p, e);
+            } else {
+                state.abortProbeIfNeeded(entry);
+            }
+            settled = true;
+            recordCall(p, op, outcome, startNs);
+            throw e;
+        } finally {
+            if (!settled) {
+                state.abortProbeIfNeeded(entry);
+            }
+            state.permits.release();
         }
     }
 
@@ -207,9 +269,16 @@ public class ProviderResilienceGuard {
     private static boolean countsAsUpstreamFailure(Exception e) {
         if (e instanceof InterruptedException || e instanceof CallerBudgetExceededException) return false;
         if (e instanceof ApiException api) {
-            return api.getStatus() >= 500;
+            return api.getStatus() == 429 || api.getStatus() >= 500;
         }
         return true;
+    }
+
+    private static String classifyHttpOutcome(int statusCode) {
+        if (statusCode == 429) return "rate_limited";
+        if (statusCode >= 500) return "upstream_5xx";
+        if (statusCode >= 400) return "client_error";
+        return "success";
     }
 
     private static String classifyOutcome(Exception e) {
@@ -221,8 +290,9 @@ public class ProviderResilienceGuard {
         if (e instanceof java.net.http.HttpTimeoutException || e instanceof java.util.concurrent.TimeoutException) {
             return "timeout";
         }
-        if (e instanceof ApiException api && api.getStatus() < 500) {
-            return "client_error";
+        if (e instanceof ApiException api) {
+            if (api.getStatus() == 429) return "rate_limited";
+            if (api.getStatus() < 500) return "client_error";
         }
         return "failure";
     }
@@ -232,10 +302,13 @@ public class ProviderResilienceGuard {
     }
 
     private static final class ProviderState {
+        record Entry(long epoch, boolean halfOpenProbe) {}
+
         final Semaphore permits;
         private final int failureThreshold;
         private final long openDurationMs;
         private CircuitState state = CircuitState.CLOSED;
+        private long epoch = 0L;
         private int consecutiveFailures = 0;
         private long openUntilMs = 0L;
         private boolean halfOpenProbeInFlight = false;
@@ -246,15 +319,16 @@ public class ProviderResilienceGuard {
             this.openDurationMs = openDurationMs;
         }
 
-        synchronized boolean tryEnterCircuit(long nowMs, String provider) {
+        synchronized Entry tryEnterCircuit(long nowMs, String provider) {
             if (state == CircuitState.OPEN) {
                 if (nowMs < openUntilMs) {
                     throw new ProviderUnavailableException(provider, "CIRCUIT_OPEN",
                             "外部源 " + provider + " 处于熔断保护期，请稍后重试。");
                 }
                 state = CircuitState.HALF_OPEN;
+                epoch++;
                 halfOpenProbeInFlight = true;
-                return true;
+                return new Entry(epoch, true);
             }
             if (state == CircuitState.HALF_OPEN) {
                 if (halfOpenProbeInFlight) {
@@ -262,20 +336,25 @@ public class ProviderResilienceGuard {
                             "外部源 " + provider + " 正在半开探测恢复中，请稍后重试。");
                 }
                 halfOpenProbeInFlight = true;
-                return true;
+                return new Entry(epoch, true);
             }
-            return false;
+            return new Entry(epoch, false);
         }
 
-        synchronized void abortProbeIfNeeded(boolean wasProbe) {
-            if (wasProbe && state == CircuitState.HALF_OPEN) {
+        synchronized void abortProbeIfNeeded(Entry entry) {
+            if (entry != null && entry.halfOpenProbe() && state == CircuitState.HALF_OPEN
+                    && entry.epoch() == this.epoch) {
                 halfOpenProbeInFlight = false;
             }
         }
 
-        synchronized void onSuccess(String provider) {
+        synchronized void onSuccess(Entry entry, String provider) {
+            if (entry == null || entry.epoch() != this.epoch) {
+                return;
+            }
             if (state != CircuitState.CLOSED) {
                 log.info("provider circuit recovered to CLOSED: {}", provider);
+                epoch++;
             }
             state = CircuitState.CLOSED;
             consecutiveFailures = 0;
@@ -283,9 +362,13 @@ public class ProviderResilienceGuard {
             halfOpenProbeInFlight = false;
         }
 
-        synchronized void onFailure(long nowMs, String provider, Exception cause) {
+        synchronized void onFailure(Entry entry, long nowMs, String provider, Exception cause) {
+            if (entry == null || entry.epoch() != this.epoch) {
+                return;
+            }
             if (state == CircuitState.HALF_OPEN) {
                 state = CircuitState.OPEN;
+                epoch++;
                 openUntilMs = nowMs + openDurationMs;
                 halfOpenProbeInFlight = false;
                 log.warn("provider half-open probe failed, re-opening circuit for {}: {}", provider, cause.getMessage());
@@ -294,6 +377,7 @@ public class ProviderResilienceGuard {
             consecutiveFailures++;
             if (consecutiveFailures >= failureThreshold) {
                 state = CircuitState.OPEN;
+                epoch++;
                 openUntilMs = nowMs + openDurationMs;
                 log.warn("provider circuit opened for {} after {} consecutive failures (cooldown={}ms): {}",
                         provider, consecutiveFailures, openDurationMs, cause.getMessage());

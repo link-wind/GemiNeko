@@ -84,7 +84,10 @@ class MangaCatalogSyncHandlerTest {
 
     @Test
     void buildsCopyClientWithAndWithoutProxy() {
-        assertNotNull(MangaCatalogSyncHandler.createCopyClient(""));
-        assertNotNull(MangaCatalogSyncHandler.createCopyClient("http://127.0.0.1:7890"));
+        try (var clients = new com.mangashelf.config.ExternalHttpClients()) {
+            assertNotNull(MangaCatalogSyncHandler.createCopyClient(clients, ""));
+            assertNotNull(MangaCatalogSyncHandler.createCopyClient(clients, "http://127.0.0.1:7890"));
+            assertEquals(2, clients.activeClientCount());
+        }
     }
 }

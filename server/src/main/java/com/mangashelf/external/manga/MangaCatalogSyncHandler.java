@@ -1,5 +1,8 @@
 package com.mangashelf.external.manga;
 
+import com.mangashelf.config.ExternalHttpClients;
+import com.mangashelf.config.ProviderResilienceGuard;
+import com.mangashelf.config.ProviderUnavailableException;
 import com.mangashelf.external.CatalogRanking;
 import com.mangashelf.external.CatalogRankingService;
 import com.mangashelf.external.TagNormalizer;
@@ -7,16 +10,16 @@ import com.mangashelf.ingestion.Job;
 import com.mangashelf.ingestion.JobContext;
 import com.mangashelf.ingestion.JobHandler;
 import com.mangashelf.ingestion.JobResult;
+import com.mangashelf.ingestion.TransientJobException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.net.InetSocketAddress;
-import java.net.ProxySelector;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -149,9 +152,11 @@ public class MangaCatalogSyncHandler implements JobHandler {
     private final MangaCatalogRepository catalog;
     private final ObjectMapper objectMapper;
     private final BilibiliHttpClient bilibiliClient;
-    private final String copyMangaProxy;
     private final Sleeper sleeper;
     private final CatalogRankingService rankingService;
+    private final HttpClient copyClient;
+    private final HttpClient tencentClient;
+    private final ProviderResilienceGuard resilience;
 
     /** 可注入的休眠（测试跳过真实等待）。 */
     interface Sleeper {
@@ -162,32 +167,40 @@ public class MangaCatalogSyncHandler implements JobHandler {
     public MangaCatalogSyncHandler(MangaSourceRegistry registry, MangaCatalogRepository catalog,
                                    ObjectMapper objectMapper, BilibiliHttpClient bilibiliClient,
                                    @Value("${mangashelf.copymanga.proxy:}") String copyMangaProxy,
-                                   CatalogRankingService rankingService) {
-        this(registry, catalog, objectMapper, bilibiliClient, copyMangaProxy, Thread::sleep, rankingService);
+                                   CatalogRankingService rankingService,
+                                   ExternalHttpClients httpClients,
+                                   ObjectProvider<ProviderResilienceGuard> resilienceProvider) {
+        this(registry, catalog, objectMapper, bilibiliClient, Thread::sleep, rankingService,
+                createCopyClient(httpClients, copyMangaProxy),
+                httpClients.client(Duration.ofSeconds(12), HttpClient.Redirect.NORMAL),
+                resilienceProvider == null ? null : resilienceProvider.getIfAvailable());
     }
 
     MangaCatalogSyncHandler(MangaSourceRegistry registry, MangaCatalogRepository catalog,
                             ObjectMapper objectMapper, Sleeper sleeper) {
-        this(registry, catalog, objectMapper, null, "", sleeper, null);
+        this(registry, catalog, objectMapper, null, sleeper, null, null, null, null);
     }
 
     MangaCatalogSyncHandler(MangaSourceRegistry registry, MangaCatalogRepository catalog,
                             ObjectMapper objectMapper, BilibiliHttpClient bilibiliClient,
                             String copyMangaProxy, Sleeper sleeper) {
-        this(registry, catalog, objectMapper, bilibiliClient, copyMangaProxy, sleeper, null);
+        this(registry, catalog, objectMapper, bilibiliClient, sleeper, null, null, null, null);
     }
 
     MangaCatalogSyncHandler(MangaSourceRegistry registry, MangaCatalogRepository catalog,
                             ObjectMapper objectMapper, BilibiliHttpClient bilibiliClient,
-                            String copyMangaProxy, Sleeper sleeper,
-                            CatalogRankingService rankingService) {
+                            Sleeper sleeper, CatalogRankingService rankingService,
+                            HttpClient copyClient, HttpClient tencentClient,
+                            ProviderResilienceGuard resilience) {
         this.registry = registry;
         this.catalog = catalog;
         this.objectMapper = objectMapper;
         this.bilibiliClient = bilibiliClient;
-        this.copyMangaProxy = copyMangaProxy == null ? "" : copyMangaProxy.trim();
         this.sleeper = sleeper;
         this.rankingService = rankingService;
+        this.copyClient = copyClient;
+        this.tencentClient = tencentClient;
+        this.resilience = resilience;
     }
 
     @Override
@@ -243,50 +256,62 @@ public class MangaCatalogSyncHandler implements JobHandler {
                 : COPY_DEFAULT_PAGES_PER_THEME;
         int saved = 0;
         int failedThemes = 0;
-        try (HttpClient client = createCopyClient(copyMangaProxy)) {
-            for (int ti = 0; ti < COPY_THEMES.size(); ti++) {
-                CopyTheme theme = COPY_THEMES.get(ti);
-                ctx.progress().emit("sync", "拷贝题材 " + theme.tag() + "（" + (ti + 1) + "/" + COPY_THEMES.size() + "）");
-                try {
-                    for (int page = 0; page < pagesPerTheme; page++) {
-                        int offset = page * COPY_PAGE_SIZE;
-                        JsonNode list = fetchCopyComics(client, theme.slug(), offset);
-                        int count = 0;
-                        for (JsonNode item : list) {
-                            String id = item.path("path_word").asText("");
-                            String name = item.path("name").asText("");
-                            if (id.isBlank() || name.isBlank()) continue;
-                            List<String> tags = new ArrayList<>();
-                            tags.add(theme.tag());
-                            item.path("theme").forEach(t -> {
-                                String tag = t.path("name").asText("").trim();
-                                if (!tag.isBlank()) tags.add(tag);
-                            });
-                            String author = joinNames(item.path("author"));
-                            String cover = item.path("cover").asText("").replaceFirst("\\.\\d+x\\d+\\.jpg$", "");
-                            String remarks = item.path("status").path("display").asText("");
-                            CatalogRanking.RegionInfo region = CatalogRanking.fromCopyMangaItem(item, name, tags);
-                            double popScore = CatalogRanking.popularityFromCopyPopular(item.path("popular").asLong(0));
-                            if (popScore <= 0.0) {
-                                popScore = CatalogRanking.popularityFromRank(offset + count, pagesPerTheme * COPY_PAGE_SIZE);
-                            }
-                            catalog.upsert(UUID.randomUUID(), "copymanga", id, name, author, cover, remarks, tags, null,
-                                    region.region(), region.confidence(), popScore);
-                            saved++;
-                            count++;
+        if (copyClient == null) {
+            throw new IllegalStateException("CopyManga HttpClient 未初始化");
+        }
+        ProviderUnavailableException circuitErr = null;
+        for (int ti = 0; ti < COPY_THEMES.size(); ti++) {
+            CopyTheme theme = COPY_THEMES.get(ti);
+            ctx.progress().emit("sync", "拷贝题材 " + theme.tag() + "（" + (ti + 1) + "/" + COPY_THEMES.size() + "）");
+            try {
+                for (int page = 0; page < pagesPerTheme; page++) {
+                    int offset = page * COPY_PAGE_SIZE;
+                    JsonNode list = fetchCopyComics(copyClient, theme.slug(), offset);
+                    int count = 0;
+                    for (JsonNode item : list) {
+                        String id = item.path("path_word").asText("");
+                        String name = item.path("name").asText("");
+                        if (id.isBlank() || name.isBlank()) continue;
+                        List<String> tags = new ArrayList<>();
+                        tags.add(theme.tag());
+                        item.path("theme").forEach(t -> {
+                            String tag = t.path("name").asText("").trim();
+                            if (!tag.isBlank()) tags.add(tag);
+                        });
+                        String author = joinNames(item.path("author"));
+                        String cover = item.path("cover").asText("").replaceFirst("\\.\\d+x\\d+\\.jpg$", "");
+                        String remarks = item.path("status").path("display").asText("");
+                        CatalogRanking.RegionInfo region = CatalogRanking.fromCopyMangaItem(item, name, tags);
+                        double popScore = CatalogRanking.popularityFromCopyPopular(item.path("popular").asLong(0));
+                        if (popScore <= 0.0) {
+                            popScore = CatalogRanking.popularityFromRank(offset + count, pagesPerTheme * COPY_PAGE_SIZE);
                         }
-                        if (count < COPY_PAGE_SIZE) break;
-                        sleeper.sleep(COPY_PAGE_SLEEP_MS);
+                        catalog.upsert(UUID.randomUUID(), "copymanga", id, name, author, cover, remarks, tags, null,
+                                region.region(), region.confidence(), popScore);
+                        saved++;
+                        count++;
                     }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw e;
-                } catch (Exception e) {
-                    failedThemes++;
-                    log.warn("copymanga theme {}({}) sync failed: {}", theme.tag(), theme.slug(), e.getMessage());
+                    if (count < COPY_PAGE_SIZE) break;
+                    sleeper.sleep(COPY_PAGE_SLEEP_MS);
                 }
-                sleeper.sleep(COPY_GENRE_SLEEP_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw e;
+            } catch (ProviderUnavailableException e) {
+                circuitErr = e;
+                log.warn("copymanga sync aborted due to resilience guard: {}", e.getMessage());
+                break;
+            } catch (Exception e) {
+                failedThemes++;
+                log.warn("copymanga theme {}({}) sync failed: {}", theme.tag(), theme.slug(), e.getMessage());
             }
+            sleeper.sleep(COPY_GENRE_SLEEP_MS);
+        }
+        if (circuitErr != null) {
+            if (saved == 0) {
+                throw new TransientJobException("UPSTREAM_CIRCUIT_OPEN", circuitErr.getMessage(), circuitErr);
+            }
+            return saved;
         }
         if (saved == 0 && failedThemes == COPY_THEMES.size()) {
             MangaSource copy = registry.find("copymanga").orElse(null);
@@ -313,12 +338,17 @@ public class MangaCatalogSyncHandler implements JobHandler {
                         .header("region", "1")
                         .header("webp", "1")
                         .GET().build();
-                HttpResponse<String> resp = client.send(request, HttpResponse.BodyHandlers.ofString());
+                HttpResponse<String> resp = resilience != null
+                        ? resilience.executeHttp("sync:copymanga", "sync_page",
+                                () -> client.send(request, HttpResponse.BodyHandlers.ofString()))
+                        : client.send(request, HttpResponse.BodyHandlers.ofString());
                 if (resp.statusCode() != 200) {
                     throw new IllegalStateException("copymanga comics HTTP " + resp.statusCode());
                 }
                 JsonNode root = objectMapper.readTree(resp.body());
                 return root.path("results").path("list");
+            } catch (ProviderUnavailableException e) {
+                throw e;
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw e;
@@ -339,24 +369,9 @@ public class MangaCatalogSyncHandler implements JobHandler {
         return String.join(" / ", names);
     }
 
-    static HttpClient createCopyClient(String proxy) {
-        ProxySelector selector = HttpClient.Builder.NO_PROXY;
-        if (proxy != null && !proxy.isBlank()) {
-            try {
-                URI target = URI.create(proxy.trim());
-                if ("http".equals(target.getScheme()) && target.getHost() != null
-                        && target.getPort() > 0 && target.getPort() <= 65535) {
-                    selector = ProxySelector.of(new InetSocketAddress(target.getHost(), target.getPort()));
-                }
-            } catch (Exception e) {
-                log.warn("ignoring invalid copymanga proxy {}: {}", proxy, e.getMessage());
-            }
-        }
-        return HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(10))
-                .version(HttpClient.Version.HTTP_1_1)
-                .proxy(selector)
-                .build();
+    static HttpClient createCopyClient(ExternalHttpClients httpClients, String proxy) {
+        return httpClients.lenientHttpProxy(proxy, Duration.ofSeconds(10),
+                HttpClient.Redirect.NEVER, HttpClient.Version.HTTP_1_1);
     }
 
     // ── 哔哩哔哩漫画（ClassPage 分地区官方热度 + 官方 15 题材）──
@@ -372,9 +387,11 @@ public class MangaCatalogSyncHandler implements JobHandler {
                 : BILI_DEFAULT_HOT_PAGES;
         int pagesPerArea = Math.max(10, hotPages / 2);
         int saved = 0;
+        ProviderUnavailableException circuitErr = null;
 
         // 阶段 1：按官方 area_id 分地区抓取（每条精确获得 JP/CN/KR/OVERSEAS 置信度 30 与热度排位分）
         for (int areaId : BILI_AREAS) {
+            if (circuitErr != null) break;
             CatalogRanking.RegionInfo areaReg = CatalogRanking.fromBilibiliAreaId(areaId);
             int limitPages = areaId == 5 ? Math.min(pagesPerArea, 15) : pagesPerArea;
             for (int page = 1; page <= limitPages; page++) {
@@ -391,6 +408,10 @@ public class MangaCatalogSyncHandler implements JobHandler {
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     throw e;
+                } catch (ProviderUnavailableException e) {
+                    circuitErr = e;
+                    log.warn("bilibili area sync aborted due to resilience guard: {}", e.getMessage());
+                    break;
                 } catch (Exception e) {
                     log.warn("bilibili area {} page {} failed: {}", areaId, page, e.getMessage());
                     break;
@@ -399,23 +420,32 @@ public class MangaCatalogSyncHandler implements JobHandler {
         }
 
         // 阶段 2：15 个官方题材各补前 3 页，确保细分题材覆盖充足
-        for (int si = 0; si < BILI_STYLES.size(); si++) {
-            BiliStyle style = BILI_STYLES.get(si);
-            ctx.progress().emit("sync", "哔哩题材 " + style.name() + "（" + (si + 1) + "/" + BILI_STYLES.size() + "）");
-            try {
-                for (int page = 1; page <= BILI_STYLE_PAGES; page++) {
-                    JsonNode list = bilibiliClient.classPage(style.id(), -1, page, BILI_PAGE_SIZE);
-                    int count = upsertBiliPage(list, style.name(), null, -1, 0);
-                    saved += count;
-                    if (count < BILI_PAGE_SIZE) break;
-                    sleeper.sleep(BILI_PAGE_SLEEP_MS);
+        if (circuitErr == null) {
+            for (int si = 0; si < BILI_STYLES.size(); si++) {
+                BiliStyle style = BILI_STYLES.get(si);
+                ctx.progress().emit("sync", "哔哩题材 " + style.name() + "（" + (si + 1) + "/" + BILI_STYLES.size() + "）");
+                try {
+                    for (int page = 1; page <= BILI_STYLE_PAGES; page++) {
+                        JsonNode list = bilibiliClient.classPage(style.id(), -1, page, BILI_PAGE_SIZE);
+                        int count = upsertBiliPage(list, style.name(), null, -1, 0);
+                        saved += count;
+                        if (count < BILI_PAGE_SIZE) break;
+                        sleeper.sleep(BILI_PAGE_SLEEP_MS);
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                } catch (ProviderUnavailableException e) {
+                    circuitErr = e;
+                    log.warn("bilibili style sync aborted due to resilience guard: {}", e.getMessage());
+                    break;
+                } catch (Exception e) {
+                    log.warn("bilibili style {}({}) failed: {}", style.name(), style.id(), e.getMessage());
                 }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw e;
-            } catch (Exception e) {
-                log.warn("bilibili style {}({}) failed: {}", style.name(), style.id(), e.getMessage());
             }
+        }
+        if (circuitErr != null && saved == 0) {
+            throw new TransientJobException("UPSTREAM_CIRCUIT_OPEN", circuitErr.getMessage(), circuitErr);
         }
         return saved;
     }
@@ -469,34 +499,39 @@ public class MangaCatalogSyncHandler implements JobHandler {
 
     private int syncTencent(JobContext ctx, MangaSource source, Integer maxPagesOverride) throws Exception {
         int saved = 0;
-        try (HttpClient client = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(12))
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .build()) {
-            // 阶段 1：15 分类页（确保细分题材不遗漏）
-            int themePages = maxPagesOverride != null
-                    ? Math.min(Math.max(maxPagesOverride, 1), 20)
-                    : TENCENT_THEME_PAGES;
-            for (int ti = 0; ti < TENCENT_THEMES.size(); ti++) {
-                TencentTheme theme = TENCENT_THEMES.get(ti);
-                ctx.progress().emit("sync", "腾讯分类 " + theme.name() + "（" + (ti + 1) + "/" + TENCENT_THEMES.size() + "）");
-                try {
-                    for (int page = 1; page <= themePages; page++) {
-                        String url = String.format(TENCENT_THEME_URL, theme.id(), page);
-                        int n = fetchAndUpsertTencentPage(client, url, theme.name(), -1, 0);
-                        saved += n;
-                        if (n == 0) break;
-                        sleeper.sleep(TENCENT_PAGE_SLEEP_MS);
-                    }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw e;
-                } catch (Exception e) {
-                    log.warn("tencent theme {} sync failed: {}", theme.name(), e.getMessage());
+        if (tencentClient == null) {
+            throw new IllegalStateException("Tencent HttpClient 未初始化");
+        }
+        ProviderUnavailableException circuitErr = null;
+        // 阶段 1：15 分类页（确保细分题材不遗漏）
+        int themePages = maxPagesOverride != null
+                ? Math.min(Math.max(maxPagesOverride, 1), 20)
+                : TENCENT_THEME_PAGES;
+        for (int ti = 0; ti < TENCENT_THEMES.size(); ti++) {
+            TencentTheme theme = TENCENT_THEMES.get(ti);
+            ctx.progress().emit("sync", "腾讯分类 " + theme.name() + "（" + (ti + 1) + "/" + TENCENT_THEMES.size() + "）");
+            try {
+                for (int page = 1; page <= themePages; page++) {
+                    String url = String.format(TENCENT_THEME_URL, theme.id(), page);
+                    int n = fetchAndUpsertTencentPage(tencentClient, url, theme.name(), -1, 0);
+                    saved += n;
+                    if (n == 0) break;
+                    sleeper.sleep(TENCENT_PAGE_SLEEP_MS);
                 }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw e;
+            } catch (ProviderUnavailableException e) {
+                log.warn("tencent sync aborted due to resilience guard: {}", e.getMessage());
+                circuitErr = e;
+                break;
+            } catch (Exception e) {
+                log.warn("tencent theme {} sync failed: {}", theme.name(), e.getMessage());
             }
+        }
 
-            // 阶段 2：全站热度总榜翻页（每条自带完整多标签，覆盖全站 3,200+ 部头部）
+        // 阶段 2：全站热度总榜翻页（每条自带完整多标签，覆盖全站 3,200+ 部头部）
+        if (circuitErr == null) {
             int hotPages = maxPagesOverride != null
                     ? Math.min(Math.max(maxPagesOverride, 1), 269)
                     : TENCENT_DEFAULT_HOT_PAGES;
@@ -507,19 +542,29 @@ public class MangaCatalogSyncHandler implements JobHandler {
                 try {
                     String url = String.format(TENCENT_ALL_HOT_URL, page);
                     int baseRank = (page - 1) * 12;
-                    int n = fetchAndUpsertTencentPage(client, url, null, baseRank, hotPages * 12);
+                    int n = fetchAndUpsertTencentPage(tencentClient, url, null, baseRank, hotPages * 12);
                     saved += n;
                     if (n == 0) break;
                     sleeper.sleep(TENCENT_PAGE_SLEEP_MS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     throw e;
+                } catch (ProviderUnavailableException e) {
+                    log.warn("tencent hot sync aborted due to resilience guard: {}", e.getMessage());
+                    circuitErr = e;
+                    break;
                 } catch (Exception e) {
                     log.warn("tencent all-hot page {} failed: {}", page, e.getMessage());
                 }
             }
         }
 
+        if (circuitErr != null) {
+            if (saved == 0) {
+                throw new TransientJobException("UPSTREAM_CIRCUIT_OPEN", circuitErr.getMessage(), circuitErr);
+            }
+            return saved;
+        }
         if (source != null) {
             saved += syncProgressive(ctx, source);
         }
@@ -534,7 +579,10 @@ public class MangaCatalogSyncHandler implements JobHandler {
                 .header("Accept", "text/html,application/xhtml+xml")
                 .header("Referer", "https://ac.qq.com/Comic/all")
                 .GET().build();
-        HttpResponse<String> resp = client.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> resp = resilience != null
+                ? resilience.executeHttp("sync:tencent", "sync_page",
+                        () -> client.send(request, HttpResponse.BodyHandlers.ofString()))
+                : client.send(request, HttpResponse.BodyHandlers.ofString());
         if (resp.statusCode() != 200) {
             log.warn("tencent url {} HTTP {}", url, resp.statusCode());
             return 0;
@@ -606,24 +654,34 @@ public class MangaCatalogSyncHandler implements JobHandler {
     /** 渐进式：rank/sections + 题材页可见条目入库（规则源通用路径）。 */
     private int syncProgressive(JobContext ctx, MangaSource source) throws Exception {
         int saved = 0;
+        ProviderUnavailableException circuitErr = null;
         try {
             for (MangaSource.RankItem item : source.rank(100)) {
                 saved += upsertRankItem(source, item);
             }
+        } catch (ProviderUnavailableException e) {
+            circuitErr = e;
+            log.warn("catalog progressive sync {} rank aborted due to resilience guard: {}", source.id(), e.getMessage());
         } catch (Exception e) {
             ctx.progress().emit("sync", "榜单抓取失败：" + e.getMessage());
             log.warn("catalog progressive sync {} rank failed: {}", source.id(), e.getMessage());
         }
-        try {
-            for (MangaSource.Section section : source.sections(20)) {
-                for (MangaSource.RankItem item : section.items()) {
-                    saved += upsertRankItem(source, item);
+        if (circuitErr == null) {
+            try {
+                for (MangaSource.Section section : source.sections(20)) {
+                    for (MangaSource.RankItem item : section.items()) {
+                        saved += upsertRankItem(source, item);
+                    }
                 }
+            } catch (ProviderUnavailableException e) {
+                circuitErr = e;
+                log.warn("catalog progressive sync {} sections aborted due to resilience guard: {}", source.id(), e.getMessage());
+            } catch (Exception e) {
+                ctx.progress().emit("sync", "分区抓取失败：" + e.getMessage());
             }
-        } catch (Exception e) {
-            ctx.progress().emit("sync", "分区抓取失败：" + e.getMessage());
         }
-        if (!"tencent".equals(source.id()) && !"copymanga".equals(source.id())
+        if (circuitErr == null
+                && !"tencent".equals(source.id()) && !"copymanga".equals(source.id())
                 && source.capabilities().contains(MangaSource.Capability.SEARCH)
                 && !source.genres().isEmpty()) {
             List<String> genres = source.genres().stream().limit(12).toList();
@@ -643,10 +701,17 @@ public class MangaCatalogSyncHandler implements JobHandler {
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     throw e;
+                } catch (ProviderUnavailableException e) {
+                    circuitErr = e;
+                    log.warn("catalog progressive sync {} genres aborted due to resilience guard: {}", source.id(), e.getMessage());
+                    break;
                 } catch (Exception e) {
                     log.debug("catalog sync {} genre {} failed: {}", source.id(), genre, e.getMessage());
                 }
             }
+        }
+        if (circuitErr != null && saved == 0) {
+            throw new TransientJobException("UPSTREAM_CIRCUIT_OPEN", circuitErr.getMessage(), circuitErr);
         }
         return saved;
     }

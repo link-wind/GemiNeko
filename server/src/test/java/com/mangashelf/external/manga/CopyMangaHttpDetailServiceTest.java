@@ -1,6 +1,7 @@
 package com.mangashelf.external.manga;
 
 import com.mangashelf.config.ApiException;
+import com.mangashelf.config.ExternalHttpClients;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -205,10 +206,12 @@ class CopyMangaHttpDetailServiceTest {
 
     @Test
     void invalidIdsHttpErrorsAndMalformedBodiesFailExplicitly() {
-        assertThrows(IllegalArgumentException.class,
-                () -> new CopyMangaHttpDetailService(mapper, "http://user:pw@localhost:7892"));
-        assertThrows(IllegalArgumentException.class,
-                () -> new CopyMangaHttpDetailService(mapper, "https://localhost:7892"));
+        try (var clients = new ExternalHttpClients()) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> new CopyMangaHttpDetailService(mapper, "http://user:pw@localhost:7892", clients));
+            assertThrows(IllegalArgumentException.class,
+                    () -> new CopyMangaHttpDetailService(mapper, "https://localhost:7892", clients));
+        }
         for (String id : List.of("../sample", "https://other.invalid", "sample?token=x", "")) {
             assertEquals(400, assertThrows(ApiException.class, () -> service.detail(id)).getStatus());
         }

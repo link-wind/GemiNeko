@@ -1,5 +1,6 @@
 package com.mangashelf.external;
 
+import com.mangashelf.config.ExternalHttpClients;
 import com.mangashelf.config.ProviderResilienceGuard;
 import com.mangashelf.identity.CurrentUser;
 import com.mangashelf.ingestion.Job;
@@ -50,7 +51,8 @@ class ExternalServiceFastResolveTest {
             }
         });
         server.start();
-        try (var callers = Executors.newFixedThreadPool(2)) {
+        try (var httpClients = new ExternalHttpClients();
+             var callers = Executors.newFixedThreadPool(2)) {
             UUID episodeId = UUID.randomUUID();
             var episode = new ExternalEpisode(episodeId, null, UUID.randomUUID(), UUID.randomUUID(),
                     "第 1 集", "http://127.0.0.1:" + server.getAddress().getPort() + "/episode", 1, Instant.now(),
@@ -58,7 +60,8 @@ class ExternalServiceFastResolveTest {
             var repository = mock(ExternalRepository.class);
             when(repository.findEpisode(episodeId)).thenReturn(Optional.of(episode));
             var jobs = mock(JobCreationService.class);
-            var service = new ExternalService(repository, null, null, jobs, null, null);
+            var service = new ExternalService(repository, null, null, jobs, null, null,
+                    new FastPlaybackResolver(httpClients), (ProviderResilienceGuard) null);
             var user = new CurrentUser(UUID.randomUUID(), "tester", "USER");
 
             var first = callers.submit(() -> service.resolvePlayback(user, episodeId));
@@ -109,7 +112,8 @@ class ExternalServiceFastResolveTest {
         var permitHeld = new CountDownLatch(1);
         var releasePermit = new CountDownLatch(1);
 
-        try (var pool = Executors.newSingleThreadExecutor()) {
+        try (var httpClients = new ExternalHttpClients();
+             var pool = Executors.newSingleThreadExecutor()) {
             var holder = pool.submit(() -> {
                 try {
                     guard.execute(provider, "hold", () -> {
@@ -127,7 +131,8 @@ class ExternalServiceFastResolveTest {
             var repository = mock(ExternalRepository.class);
             when(repository.findEpisode(episodeId)).thenReturn(Optional.of(episode));
             var jobs = mock(JobCreationService.class);
-            var service = new ExternalService(repository, null, null, jobs, null, null, guard);
+            var service = new ExternalService(repository, null, null, jobs, null, null,
+                    new FastPlaybackResolver(httpClients), guard);
             var user = new CurrentUser(UUID.randomUUID(), "tester", "USER");
 
             var status = assertTimeout(Duration.ofMillis(500), () -> service.resolvePlayback(user, episodeId));

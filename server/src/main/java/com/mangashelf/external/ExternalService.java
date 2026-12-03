@@ -3,6 +3,7 @@ package com.mangashelf.external;
 import com.mangashelf.catalog.CatalogService;
 import com.mangashelf.config.ApiException;
 import com.mangashelf.config.ProviderResilienceGuard;
+import com.mangashelf.config.ProviderUnavailableException;
 import com.mangashelf.identity.CurrentUser;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,27 +28,23 @@ public class ExternalService {
     private final com.mangashelf.config.MangaShelfProperties props;
 
     private final ProviderResilienceGuard resilience;
+    private final FastPlaybackResolver fastPlaybackResolver;
 
     @Autowired
     public ExternalService(ExternalRepository externals, CatalogService catalog,
                            RuleEngine ruleEngine,
                            com.mangashelf.ingestion.JobCreationService jobCreation,
                            DanmakuRepository danmaku, com.mangashelf.config.MangaShelfProperties props,
+                           FastPlaybackResolver fastPlaybackResolver,
                            ObjectProvider<ProviderResilienceGuard> resilience) {
-        this(externals, catalog, ruleEngine, jobCreation, danmaku, props, resilience.getIfAvailable());
-    }
-
-    public ExternalService(ExternalRepository externals, CatalogService catalog,
-                           RuleEngine ruleEngine,
-                           com.mangashelf.ingestion.JobCreationService jobCreation,
-                           DanmakuRepository danmaku,
-                           com.mangashelf.config.MangaShelfProperties props) {
-        this(externals, catalog, ruleEngine, jobCreation, danmaku, props, (ProviderResilienceGuard) null);
+        this(externals, catalog, ruleEngine, jobCreation, danmaku, props, fastPlaybackResolver,
+                resilience == null ? null : resilience.getIfAvailable());
     }
 
     ExternalService(ExternalRepository externals, CatalogService catalog,
                     RuleEngine ruleEngine, com.mangashelf.ingestion.JobCreationService jobCreation,
                     DanmakuRepository danmaku, com.mangashelf.config.MangaShelfProperties props,
+                    FastPlaybackResolver fastPlaybackResolver,
                     ProviderResilienceGuard resilience) {
         this.externals = externals;
         this.catalog = catalog;
@@ -55,6 +52,7 @@ public class ExternalService {
         this.jobCreation = jobCreation;
         this.danmaku = danmaku;
         this.props = props;
+        this.fastPlaybackResolver = fastPlaybackResolver;
         this.resilience = resilience;
         Arrays.setAll(fastResolveLocks, index -> new ReentrantLock());
     }
@@ -133,6 +131,8 @@ public class ExternalService {
         List<RuleEngine.EpisodeItem> episodes;
         try {
             episodes = ruleEngine.parseEpisodes(source.rules(), source.baseUrl(), episodePageUrl);
+        } catch (ProviderUnavailableException e) {
+            throw e;
         } catch (Exception e) {
             throw new ApiException(502, "EXTERNAL_PARSE_FAILED", "外部站点解析失败：" + e.getMessage());
         }
@@ -357,8 +357,10 @@ public class ExternalService {
                     String referer = source != null ? source.baseUrl() : null;
                     String cookie = source != null ? source.cookie() : null;
                     String providerKey = FastPlaybackResolver.providerKey(refreshed.episodeUrl());
-                    var fast = FastPlaybackResolver.tryResolveMacCms(
-                            refreshed.episodeUrl(), referer, cookie, deadline, resilience, providerKey);
+                    var fast = fastPlaybackResolver == null
+                            ? java.util.Optional.<FastPlaybackResolver.ResolvedMedia>empty()
+                            : fastPlaybackResolver.tryResolveMacCms(
+                                    refreshed.episodeUrl(), referer, cookie, deadline, resilience, providerKey);
                     if (fast.isPresent()) {
                         var media = fast.get();
                         externals.markResolved(refreshed.id(), media.playUrl(), media.playKind());

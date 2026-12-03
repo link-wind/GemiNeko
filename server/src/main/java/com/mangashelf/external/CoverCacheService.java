@@ -1,8 +1,13 @@
 package com.mangashelf.external;
 
+import com.mangashelf.config.ApiException;
+import com.mangashelf.config.ExternalHttpClients;
 import com.mangashelf.config.MangaShelfProperties;
+import com.mangashelf.config.ProviderResilienceGuard;
+import com.mangashelf.config.ProviderUnavailableException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -49,21 +54,29 @@ public class CoverCacheService {
     private final Path cacheRoot;
     private final JdbcTemplate jdbc;
     private final HttpClient httpClient;
+    private final ProviderResilienceGuard resilience;
     private final ConcurrentHashMap<String, CompletableFuture<CoverData>> inflight = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Instant> negativeCache = new ConcurrentHashMap<>();
 
     @Autowired
-    public CoverCacheService(MangaShelfProperties props, JdbcTemplate jdbc) {
-        this(resolveCacheRoot(props), jdbc, HttpClient.newBuilder()
-                .connectTimeout(FETCH_TIMEOUT)
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .build());
+    public CoverCacheService(MangaShelfProperties props, JdbcTemplate jdbc,
+                             ExternalHttpClients httpClients,
+                             ObjectProvider<ProviderResilienceGuard> resilienceProvider) {
+        this(resolveCacheRoot(props), jdbc,
+                httpClients.client(FETCH_TIMEOUT, HttpClient.Redirect.NORMAL),
+                resilienceProvider == null ? null : resilienceProvider.getIfAvailable());
     }
 
     CoverCacheService(Path cacheRoot, JdbcTemplate jdbc, HttpClient httpClient) {
+        this(cacheRoot, jdbc, httpClient, null);
+    }
+
+    CoverCacheService(Path cacheRoot, JdbcTemplate jdbc, HttpClient httpClient,
+                      ProviderResilienceGuard resilience) {
         this.cacheRoot = cacheRoot;
         this.jdbc = jdbc;
         this.httpClient = httpClient;
+        this.resilience = resilience;
     }
 
     private static Path resolveCacheRoot(MangaShelfProperties props) {
@@ -129,6 +142,10 @@ public class CoverCacheService {
             }
             created.complete(fetched);
             return fetched;
+        } catch (ProviderUnavailableException e) {
+            log.debug("cover fetch short-circuited for {}: {}", cacheKey, e.getMessage());
+            created.complete(null);
+            return null;
         } catch (Exception e) {
             log.warn("cover fetch failed for {}: {}", cacheKey, e.getMessage());
             markNegative(cacheKey);
@@ -148,24 +165,43 @@ public class CoverCacheService {
             if (rows.isEmpty()) {
                 return null;
             }
+            ProviderUnavailableException circuitErr = null;
             String hdUrl = rows.get(0)[0];
             if (hdUrl != null && !hdUrl.isBlank()) {
-                CoverData hdData = downloadPublicImage(hdUrl);
-                if (hdData != null) {
-                    return hdData;
+                try {
+                    CoverData hdData = downloadPublicImageOrThrow(hdUrl);
+                    if (hdData != null) {
+                        return hdData;
+                    }
+                } catch (ProviderUnavailableException e) {
+                    circuitErr = e;
                 }
             }
             String primary = rows.get(0)[1];
             if (primary == null || primary.isBlank()) {
+                if (circuitErr != null) throw circuitErr;
                 return null;
             }
-            CoverData data = downloadPublicImage(primary);
-            if (data != null) {
-                return data;
+            try {
+                CoverData data = downloadPublicImageOrThrow(primary);
+                if (data != null) {
+                    return data;
+                }
+            } catch (ProviderUnavailableException e) {
+                circuitErr = e;
             }
             // 资源站临时日期图床域名（如 p.lzp261118.com）过期下线后，同路径在主图床 p.lztutu.com 仍可读
             String fallback = fallbackCatalogImageUrl(primary);
-            return fallback == null ? null : downloadPublicImage(fallback);
+            if (fallback != null) {
+                CoverData fbData = downloadPublicImageOrThrow(fallback);
+                if (fbData != null) {
+                    return fbData;
+                }
+            }
+            if (circuitErr != null) {
+                throw circuitErr;
+            }
+            return null;
         });
     }
 
@@ -181,16 +217,29 @@ public class CoverCacheService {
     }
 
     CoverData downloadPublicImage(String rawUrl) {
+        try {
+            return downloadPublicImageOrThrow(rawUrl);
+        } catch (ProviderUnavailableException e) {
+            log.debug("cover download short-circuited: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private CoverData downloadPublicImageOrThrow(String rawUrl) {
+        if (httpClient == null) {
+            return null;
+        }
         URI uri;
         try {
             uri = URI.create(rawUrl.trim());
         } catch (Exception e) {
             return null;
         }
-        if (!isSafePublicHttpUri(uri)) {
+        if (!isAllowedUri(uri)) {
             log.warn("rejected unsafe cover url host={}", uri.getHost());
             return null;
         }
+        String providerKey = coverProviderKey(uri);
         HttpRequest req = HttpRequest.newBuilder(uri)
                 .timeout(FETCH_TIMEOUT)
                 .header("User-Agent", UA)
@@ -199,24 +248,23 @@ public class CoverCacheService {
                 .build();
         for (int attempt = 1; attempt <= 2; attempt++) {
             try {
-                HttpResponse<InputStream> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofInputStream());
-                try (InputStream in = resp.body()) {
-                    if (resp.statusCode() != 200) {
-                        return null;
-                    }
-                    String ct = resp.headers().firstValue("content-type").orElse("image/jpeg");
-                    String mediaType = ct.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
-                    if (!mediaType.startsWith("image/")) {
-                        return null;
-                    }
-                    byte[] bytes = readBounded(in, MAX_IMAGE_BYTES);
-                    if (bytes == null || bytes.length == 0) {
-                        return null;
-                    }
-                    return new CoverData(bytes, mediaType);
+                if (resilience != null) {
+                    return resilience.execute(providerKey, "fetch", () -> fetchAndReadImage(req));
                 }
+                return fetchAndReadImage(req);
+            } catch (ProviderUnavailableException e) {
+                throw e;
+            } catch (ApiException e) {
+                log.debug("cover download upstream status {} ({})", e.getStatus(), uri.getHost());
+                return null;
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return null;
             } catch (Exception e) {
                 log.debug("catalog cover download attempt {} failed ({}): {}", attempt, uri.getHost(), e.getMessage());
+                if (resilience != null && resilience.circuitState(providerKey) == ProviderResilienceGuard.CircuitState.OPEN) {
+                    return null;
+                }
                 if (attempt < 2) {
                     try {
                         Thread.sleep(150);
@@ -228,6 +276,40 @@ public class CoverCacheService {
             }
         }
         return null;
+    }
+
+    static String coverProviderKey(URI uri) {
+        String host = uri == null ? null : uri.getHost();
+        return "cover:" + (host == null || host.isBlank() ? "unknown" : host.toLowerCase(Locale.ROOT));
+    }
+
+    static String syncCoverProviderKey(URI uri) {
+        String host = uri == null ? null : uri.getHost();
+        return "sync:cover:" + (host == null || host.isBlank() ? "unknown" : host.toLowerCase(Locale.ROOT));
+    }
+
+    private CoverData fetchAndReadImage(HttpRequest req) throws IOException, InterruptedException {
+        HttpResponse<InputStream> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofInputStream());
+        try (InputStream in = resp.body()) {
+            int status = resp.statusCode();
+            if (status != 200) {
+                throw new ApiException(status, "COVER_HTTP_" + status, "cover HTTP " + status);
+            }
+            String ct = resp.headers().firstValue("content-type").orElse("image/jpeg");
+            String mediaType = ct.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+            if (!mediaType.startsWith("image/")) {
+                return null;
+            }
+            byte[] bytes = readBounded(in, MAX_IMAGE_BYTES);
+            if (bytes == null || bytes.length == 0) {
+                return null;
+            }
+            return new CoverData(bytes, mediaType);
+        }
+    }
+
+    boolean isAllowedUri(URI uri) {
+        return isSafePublicHttpUri(uri);
     }
 
     static boolean isSafePublicHttpUri(URI uri) {

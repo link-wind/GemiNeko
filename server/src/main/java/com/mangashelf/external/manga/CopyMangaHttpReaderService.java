@@ -1,6 +1,10 @@
 package com.mangashelf.external.manga;
 
 import com.mangashelf.config.ApiException;
+import com.mangashelf.config.ExternalHttpClients;
+import com.mangashelf.config.ProviderResilienceGuard;
+import com.mangashelf.config.ProviderUnavailableException;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -8,8 +12,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -55,36 +57,32 @@ public class CopyMangaHttpReaderService {
     private final HttpClient client;
     private final URI api;
     private final Clock clock;
+    private final ProviderResilienceGuard resilience;
     private final Map<String, Cached> cache = new LinkedHashMap<>();
 
     @Autowired
     public CopyMangaHttpReaderService(ObjectMapper mapper,
-                                      @Value("${mangashelf.copymanga.proxy:}") String proxy) {
-        this(mapper, createClient(proxy), URI.create(API), Clock.systemUTC());
+                                      @Value("${mangashelf.copymanga.proxy:}") String proxy,
+                                      ExternalHttpClients httpClients,
+                                      ObjectProvider<ProviderResilienceGuard> resilienceProvider) {
+        this(mapper,
+                httpClients.strictHttpProxy(proxy, "拷贝 HTTP 代理必须是带端口且不含凭据的 http 地址",
+                        Duration.ofSeconds(10), HttpClient.Redirect.NEVER, HttpClient.Version.HTTP_1_1),
+                URI.create(API), Clock.systemUTC(),
+                resilienceProvider == null ? null : resilienceProvider.getIfAvailable());
     }
 
     CopyMangaHttpReaderService(ObjectMapper mapper, HttpClient client, URI api, Clock clock) {
+        this(mapper, client, api, clock, null);
+    }
+
+    CopyMangaHttpReaderService(ObjectMapper mapper, HttpClient client, URI api, Clock clock,
+                               ProviderResilienceGuard resilience) {
         this.mapper = mapper;
         this.client = client;
         this.api = api;
         this.clock = clock;
-    }
-
-    private static HttpClient createClient(String proxy) {
-        ProxySelector selector = HttpClient.Builder.NO_PROXY;
-        if (proxy != null && !proxy.isBlank()) {
-            URI target = URI.create(proxy);
-            if (!"http".equals(target.getScheme()) || target.getHost() == null
-                    || target.getUserInfo() != null || target.getPort() < 1 || target.getPort() > 65535
-                    || target.getQuery() != null || target.getFragment() != null
-                    || !(target.getPath().isEmpty() || target.getPath().equals("/"))) {
-                throw new IllegalArgumentException("拷贝 HTTP 代理必须是带端口且不含凭据的 http 地址");
-            }
-            selector = ProxySelector.of(new InetSocketAddress(target.getHost(), target.getPort()));
-        }
-        return HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
-                .version(HttpClient.Version.HTTP_1_1)
-                .followRedirects(HttpClient.Redirect.NEVER).proxy(selector).build();
+        this.resilience = resilience;
     }
 
     public MangaSource.Pages pages(String chapterId) {
@@ -138,12 +136,22 @@ public class CopyMangaHttpReaderService {
                 .GET().build();
         HttpResponse<byte[]> response;
         try {
-            response = client.send(request, HttpResponse.BodyHandlers.limiting(
-                    HttpResponse.BodyHandlers.ofByteArray(), MAX_RESPONSE_BYTES));
+            response = resilience != null
+                    ? resilience.executeHttp("copymanga", "reader_api", () -> client.send(
+                            request, HttpResponse.BodyHandlers.limiting(
+                                    HttpResponse.BodyHandlers.ofByteArray(), MAX_RESPONSE_BYTES)))
+                    : client.send(request, HttpResponse.BodyHandlers.limiting(
+                            HttpResponse.BodyHandlers.ofByteArray(), MAX_RESPONSE_BYTES));
+        } catch (ProviderUnavailableException error) {
+            throw error;
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             throw failure("COPYMANGA_READER_INTERRUPTED", "拷贝漫画章节请求已中断");
         } catch (IOException error) {
+            throw failure("COPYMANGA_READER_UNAVAILABLE", "拷贝漫画章节接口连接失败或响应超限，请稍后重试");
+        } catch (RuntimeException error) {
+            throw error;
+        } catch (Exception error) {
             throw failure("COPYMANGA_READER_UNAVAILABLE", "拷贝漫画章节接口连接失败或响应超限，请稍后重试");
         }
         if (response.statusCode() == 404) {

@@ -1,7 +1,9 @@
 package com.mangashelf.external.manga;
 
 import com.mangashelf.config.ApiException;
+import com.mangashelf.config.ExternalHttpClients;
 import com.mangashelf.config.ProviderResilienceGuard;
+import com.mangashelf.config.ProviderUnavailableException;
 import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -11,10 +13,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.Proxy;
-import java.net.ProxySelector;
-import java.net.SocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -31,22 +29,31 @@ public class BilibiliHttpClient {
             + "&version=4.13.0&build=36413002&channel=bilicomic";
     private static final String USER_AGENT = "Mozilla/5.0 (Linux; Android 12) "
             + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+    private static final class FingerprintSlot {
+        String cookie;
+        long expiresAt;
+    }
+
     private final ObjectMapper mapper;
     private final HttpClient client;
     private final URI apiRoot;
     private final URI fingerprintUrl;
     private final ProviderResilienceGuard resilience;
     private final boolean ownsClient;
-    private String anonymousCookie;
-    private long fingerprintExpiresAt;
+    private final FingerprintSlot liveFingerprint = new FingerprintSlot();
+    private final FingerprintSlot syncFingerprint = new FingerprintSlot();
 
     @Autowired
     public BilibiliHttpClient(ObjectMapper mapper,
                               @Value("${mangashelf.bilibili.proxy:}") String proxy,
+                              ExternalHttpClients httpClients,
                               ObjectProvider<ProviderResilienceGuard> resilienceProvider) {
-        this(mapper, createClient(proxy), URI.create("https://manga.bilibili.com"),
+        this(mapper,
+                httpClients.strictHttpProxy(proxy, "哔哩 HTTP 代理必须是带端口且不含凭据的 http 地址",
+                        Duration.ofSeconds(10), HttpClient.Redirect.NEVER, HttpClient.Version.HTTP_1_1),
+                URI.create("https://manga.bilibili.com"),
                 URI.create("https://api.bilibili.com/x/frontend/finger/spi"),
-                resilienceProvider == null ? null : resilienceProvider.getIfAvailable(), true);
+                resilienceProvider == null ? null : resilienceProvider.getIfAvailable(), false);
     }
 
     BilibiliHttpClient(ObjectMapper mapper, HttpClient client, URI apiRoot, URI fingerprintUrl) {
@@ -65,35 +72,9 @@ public class BilibiliHttpClient {
 
     @PreDestroy
     void shutdown() {
-        if (ownsClient) {
+        if (ownsClient && client != null) {
             client.close();
         }
-    }
-
-    private static HttpClient createClient(String proxy) {
-        ProxySelector selector;
-        if (proxy == null || proxy.isBlank()) {
-            selector = new ProxySelector() {
-                @Override
-                public List<Proxy> select(URI uri) {
-                    return List.of(Proxy.NO_PROXY);
-                }
-
-                @Override
-                public void connectFailed(URI uri, SocketAddress address, IOException error) {
-                }
-            };
-        } else {
-            URI target = URI.create(proxy);
-            if (!"http".equals(target.getScheme()) || target.getHost() == null
-                    || target.getUserInfo() != null || target.getPort() < 1) {
-                throw new IllegalArgumentException("哔哩 HTTP 代理必须是带端口且不含凭据的 http 地址");
-            }
-            selector = ProxySelector.of(new InetSocketAddress(target.getHost(), target.getPort()));
-        }
-        return HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
-                .version(HttpClient.Version.HTTP_1_1)
-                .followRedirects(HttpClient.Redirect.NEVER).proxy(selector).build();
     }
 
     public JsonNode detail(String mangaId) {
@@ -110,7 +91,7 @@ public class BilibiliHttpClient {
     }
 
     public JsonNode classPage(int styleId, int areaId, int pageNum, int pageSize) {
-        return call("ClassPage", Map.of(
+        return call("sync:bilibili", "ClassPage", Map.of(
                 "style_id", styleId,
                 "area_id", areaId,
                 "is_finish", -1,
@@ -140,7 +121,8 @@ public class BilibiliHttpClient {
             if (!isAllowedImageUrl(target)) {
                 throw failure("BILIBILI_IMAGE_URL_INVALID", "哔哩页图地址不在允许的来源内");
             }
-            HttpResponse<byte[]> response = exchange(request(target).GET().build(), MAX_IMAGE_BYTES);
+            HttpResponse<byte[]> response = exchangeGuarded("bilibili", "ImageDownload",
+                    request(target).GET().build(), MAX_IMAGE_BYTES);
             if ((response.statusCode() == 401 || response.statusCode() == 403) && attempt == 0) {
                 continue;
             }
@@ -159,25 +141,23 @@ public class BilibiliHttpClient {
     }
 
     private JsonNode call(String method, Map<String, Object> payload) {
-        if (resilience == null) {
-            return callDirect(method, payload);
-        }
-        return resilience.executeUnchecked("bilibili", method, () -> callDirect(method, payload));
+        return call("bilibili", method, payload);
     }
 
-    private JsonNode callDirect(String method, Map<String, Object> payload) {
+    private JsonNode call(String provider, String method, Map<String, Object> payload) {
+        FingerprintSlot slot = "sync:bilibili".equals(provider) ? syncFingerprint : liveFingerprint;
         for (int attempt = 0; attempt < 2; attempt++) {
-            String cookie = cookie();
+            String cookie = cookie(provider, slot);
             HttpRequest request = request(apiRoot.resolve("/twirp/comic.v1.Comic/" + method + QUERY))
                     .header("Content-Type", "application/json")
                     .header("Cookie", cookie)
                     .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(payload))).build();
-            HttpResponse<byte[]> response = exchange(request, 8 * 1024 * 1024);
+            HttpResponse<byte[]> response = exchangeGuarded(provider, method, request, 8 * 1024 * 1024);
             requireSuccess(response.statusCode(), "哔哩接口请求失败");
             JsonNode result = parse(response.body());
             if (result.path("code").asInt(-1) == 99 && attempt == 0) {
-                synchronized (this) {
-                    if (cookie.equals(anonymousCookie)) anonymousCookie = null;
+                synchronized (slot) {
+                    if (cookie.equals(slot.cookie)) slot.cookie = null;
                 }
                 continue;
             }
@@ -190,22 +170,25 @@ public class BilibiliHttpClient {
         throw failure("BILIBILI_API_UNAVAILABLE", "哔哩接口暂时不可用");
     }
 
-    private synchronized String cookie() {
-        if (anonymousCookie != null && fingerprintExpiresAt > System.currentTimeMillis()) {
-            return anonymousCookie;
+    private String cookie(String provider, FingerprintSlot slot) {
+        synchronized (slot) {
+            if (slot.cookie != null && slot.expiresAt > System.currentTimeMillis()) {
+                return slot.cookie;
+            }
+            HttpResponse<byte[]> response = exchangeGuarded(provider, "Fingerprint",
+                    request(fingerprintUrl).timeout(Duration.ofSeconds(10)).GET().build(), 64 * 1024);
+            requireSuccess(response.statusCode(), "哔哩匿名访问初始化失败");
+            JsonNode result = parse(response.body());
+            String first = result.path("data").path("b_3").asText("");
+            String second = result.path("data").path("b_4").asText("");
+            if (result.path("code").asInt(-1) != 0 || !first.matches("[A-Za-z0-9_+/=%-]{1,256}")
+                    || !second.matches("[A-Za-z0-9_+/=%-]{1,256}")) {
+                throw failure("BILIBILI_FINGERPRINT_INVALID", "哔哩匿名访问初始化失败");
+            }
+            slot.cookie = "buvid3=" + first + "; buvid4=" + second;
+            slot.expiresAt = System.currentTimeMillis() + Duration.ofHours(6).toMillis();
+            return slot.cookie;
         }
-        HttpResponse<byte[]> response = exchange(request(fingerprintUrl).GET().build(), 64 * 1024);
-        requireSuccess(response.statusCode(), "哔哩匿名访问初始化失败");
-        JsonNode result = parse(response.body());
-        String first = result.path("data").path("b_3").asText("");
-        String second = result.path("data").path("b_4").asText("");
-        if (result.path("code").asInt(-1) != 0 || !first.matches("[A-Za-z0-9_+/=%-]{1,256}")
-                || !second.matches("[A-Za-z0-9_+/=%-]{1,256}")) {
-            throw failure("BILIBILI_FINGERPRINT_INVALID", "哔哩匿名访问初始化失败");
-        }
-        anonymousCookie = "buvid3=" + first + "; buvid4=" + second;
-        fingerprintExpiresAt = System.currentTimeMillis() + Duration.ofHours(6).toMillis();
-        return anonymousCookie;
     }
 
     private HttpRequest.Builder request(URI target) {
@@ -214,14 +197,25 @@ public class BilibiliHttpClient {
                 .header("Referer", "https://manga.bilibili.com/");
     }
 
-    private HttpResponse<byte[]> exchange(HttpRequest request, int maxBytes) {
+    private HttpResponse<byte[]> exchangeGuarded(String provider, String operation,
+                                                 HttpRequest request, int maxBytes) {
         try {
-            return client.send(request,
-                    HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), maxBytes));
+            if (resilience == null) {
+                return client.send(request,
+                        HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), maxBytes));
+            }
+            return resilience.executeHttp(provider, operation, () -> client.send(request,
+                    HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), maxBytes)));
+        } catch (ProviderUnavailableException error) {
+            throw error;
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             throw failure("BILIBILI_REQUEST_INTERRUPTED", "哔哩请求已中断");
         } catch (IOException error) {
+            throw failure("BILIBILI_NETWORK_ERROR", "哔哩网络请求失败或响应超出限制");
+        } catch (RuntimeException error) {
+            throw error;
+        } catch (Exception error) {
             throw failure("BILIBILI_NETWORK_ERROR", "哔哩网络请求失败或响应超出限制");
         }
     }

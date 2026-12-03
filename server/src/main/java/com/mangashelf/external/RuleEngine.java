@@ -1,11 +1,16 @@
 package com.mangashelf.external;
 
 import com.jayway.jsonpath.JsonPath;
+import com.mangashelf.config.ExternalHttpClients;
+import com.mangashelf.config.ProviderResilienceGuard;
+import com.mangashelf.config.ProviderUnavailableException;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -18,6 +23,7 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -32,11 +38,22 @@ public class RuleEngine {
     private static final Logger log = LoggerFactory.getLogger(RuleEngine.class);
     private static final Duration HTTP_TIMEOUT = Duration.ofSeconds(15);
 
-    private final HttpClient httpClient = HttpClient.newBuilder()
-            .connectTimeout(HTTP_TIMEOUT)
-            .followRedirects(HttpClient.Redirect.NORMAL)
-            .build();
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final HttpClient httpClient;
+    private final ObjectMapper objectMapper;
+    private final ProviderResilienceGuard resilience;
+
+    @Autowired
+    public RuleEngine(ExternalHttpClients httpClients, ObjectMapper objectMapper,
+                      ObjectProvider<ProviderResilienceGuard> resilienceProvider) {
+        this(httpClients.client(HTTP_TIMEOUT, HttpClient.Redirect.NORMAL), objectMapper,
+                resilienceProvider == null ? null : resilienceProvider.getIfAvailable());
+    }
+
+    RuleEngine(HttpClient httpClient, ObjectMapper objectMapper, ProviderResilienceGuard resilience) {
+        this.httpClient = httpClient;
+        this.objectMapper = objectMapper == null ? new ObjectMapper() : objectMapper;
+        this.resilience = resilience;
+    }
 
     public record SearchResultItem(String name, String url) {
     }
@@ -51,6 +68,10 @@ public class RuleEngine {
             String mode = rulesJson.path("searchMode").asText("html");
             return "api".equals(mode) ? searchApi(rulesJson, baseUrl, keyword)
                                        : searchHtml(rulesJson, baseUrl, keyword);
+        } catch (ProviderUnavailableException e) {
+            throw e;
+        } catch (RuleEngineException e) {
+            throw e;
         } catch (Exception e) {
             log.warn("rule search failed: {}", e.getMessage());
             throw new RuleEngineException("规则搜索失败：" + e.getMessage(), e);
@@ -77,7 +98,7 @@ public class RuleEngine {
                 }
             }
             return episodes;
-        } catch (RuleEngineException e) {
+        } catch (ProviderUnavailableException | RuleEngineException e) {
             throw e;
         } catch (Exception e) {
             log.warn("rule episode parse failed: {}", e.getMessage());
@@ -105,24 +126,32 @@ public class RuleEngine {
         return results;
     }
 
-    private Document fetchHtml(String url, JsonNode rules) throws IOException, InterruptedException {
-        var builder = HttpRequest.newBuilder(URI.create(url))
+    private Document fetchHtml(String url, JsonNode rules) throws Exception {
+        URI uri = URI.create(url);
+        var builder = HttpRequest.newBuilder(uri)
                 .timeout(HTTP_TIMEOUT)
                 .header("User-Agent", rulesJsonUserAgent(rules))
                 .GET();
         String referer = rules.path("referer").asText("");
         if (!referer.isEmpty()) builder.header("Referer", referer);
         HttpRequest req = builder.build();
+        String providerKey = ruleProviderKey(uri);
         IOException lastIo = null;
         for (int attempt = 1; attempt <= 2; attempt++) {
             try {
-                HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+                HttpResponse<String> resp = sendGuarded(providerKey, "fetch_html", req);
                 if (resp.statusCode() != 200) {
                     throw new RuleEngineException("外部站点返回 HTTP " + resp.statusCode());
                 }
                 return Jsoup.parse(resp.body(), url);
+            } catch (ProviderUnavailableException e) {
+                throw e;
             } catch (IOException e) {
                 lastIo = e;
+                if (resilience != null
+                        && resilience.circuitState(providerKey) == ProviderResilienceGuard.CircuitState.OPEN) {
+                    break;
+                }
                 if (attempt < 2) {
                     log.debug("rule fetchHtml retry {}/2 for {}: {}", attempt, url, e.getMessage());
                     Thread.sleep(400L);
@@ -156,18 +185,18 @@ public class RuleEngine {
         }
         String apiUrl = apiConfig.path("url").asText().replace("{keyword}", urlEncode(keyword));
         String method = apiConfig.path("method").asText("GET");
-        var builder = HttpRequest.newBuilder(URI.create(apiUrl))
+        URI apiUri = URI.create(apiUrl);
+        var builder = HttpRequest.newBuilder(apiUri)
                 .timeout(HTTP_TIMEOUT)
                 .header("Accept", "application/json");
         String ua = rulesJsonUserAgent(rules);
         if (!ua.isEmpty()) builder.header("User-Agent", ua);
-        HttpResponse<String> resp = httpClient.send(
-                "POST".equalsIgnoreCase(method)
-                        ? builder.POST(HttpRequest.BodyPublishers.ofString(
-                                apiConfig.path("body").asText("")))
-                              .build()
-                        : builder.GET().build(),
-                HttpResponse.BodyHandlers.ofString());
+        HttpRequest req = "POST".equalsIgnoreCase(method)
+                ? builder.POST(HttpRequest.BodyPublishers.ofString(
+                        apiConfig.path("body").asText("")))
+                      .build()
+                : builder.GET().build();
+        HttpResponse<String> resp = sendGuarded(ruleProviderKey(apiUri), "search_api", req);
         if (resp.statusCode() != 200) {
             throw new RuleEngineException("API 站点返回 HTTP " + resp.statusCode());
         }
@@ -186,6 +215,18 @@ public class RuleEngine {
             results.add(new SearchResultItem(name, resolveUrl(baseUrl, apiUrl, url)));
         }
         return results;
+    }
+
+    private HttpResponse<String> sendGuarded(String provider, String operation, HttpRequest req) throws Exception {
+        if (resilience == null) {
+            return httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+        }
+        return resilience.executeHttp(provider, operation, () -> httpClient.send(req, HttpResponse.BodyHandlers.ofString()));
+    }
+
+    static String ruleProviderKey(URI uri) {
+        String host = uri == null ? null : uri.getHost();
+        return "rule:" + (host == null || host.isBlank() ? "unknown" : host.toLowerCase(Locale.ROOT));
     }
 
     // ── 辅助 ──

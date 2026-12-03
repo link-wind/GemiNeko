@@ -52,6 +52,8 @@ public class MangaSourceController {
         MangaSource s = require(source, MangaSource.Capability.RANK);
         try {
             return s.rank(limit);
+        } catch (ApiException e) {
+            throw e;
         } catch (Exception e) {
             throw new ApiException(502, "SOURCE_UNAVAILABLE", s.name() + " 请求失败：" + e.getMessage());
         }
@@ -64,6 +66,8 @@ public class MangaSourceController {
         MangaSource s = require(source, MangaSource.Capability.RANK);
         try {
             return sectionsService.get(s, limit);
+        } catch (ApiException e) {
+            throw e;
         } catch (Exception e) {
             throw new ApiException(502, "SOURCE_UNAVAILABLE", s.name() + " 请求失败：" + e.getMessage());
         }
@@ -88,6 +92,8 @@ public class MangaSourceController {
                 }
             }
             return items;
+        } catch (ApiException e) {
+            throw e;
         } catch (Exception e) {
             throw new ApiException(502, "SOURCE_UNAVAILABLE", s.name() + " 请求失败：" + e.getMessage());
         }

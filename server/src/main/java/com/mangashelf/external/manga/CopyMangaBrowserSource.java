@@ -1,6 +1,10 @@
 package com.mangashelf.external.manga;
 
 import com.mangashelf.config.ApiException;
+import com.mangashelf.config.ExternalHttpClients;
+import com.mangashelf.config.ProviderResilienceGuard;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
@@ -37,24 +41,45 @@ public class CopyMangaBrowserSource implements MangaSource {
     private final ObjectMapper objectMapper;
     private final String cookie;
     private final String storageState;
-    private final HttpClient httpClient = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(12)).build();
+    private final HttpClient httpClient;
+    private final ProviderResilienceGuard resilience;
 
     private volatile String version;
     private volatile long versionExpiresAt;
     private volatile List<RankItem> rankCache;
     private volatile long rankExpiresAt;
 
+    @Autowired
     public CopyMangaBrowserSource(MangaBrowserResolveService browser, CopyMangaHttpDetailService httpDetail,
                                   CopyMangaHttpReaderService httpReader, ObjectMapper objectMapper,
                                   @Value("${mangashelf.copymanga.cookie:}") String cookie,
-                                  @Value("${mangashelf.copymanga.storage-state:}") String storageState) {
+                                  @Value("${mangashelf.copymanga.storage-state:}") String storageState,
+                                  ExternalHttpClients httpClients,
+                                  ObjectProvider<ProviderResilienceGuard> resilienceProvider) {
+        this(browser, httpDetail, httpReader, objectMapper, cookie, storageState,
+                httpClients.client(Duration.ofSeconds(12), HttpClient.Redirect.NEVER),
+                resilienceProvider == null ? null : resilienceProvider.getIfAvailable());
+    }
+
+    CopyMangaBrowserSource(MangaBrowserResolveService browser, CopyMangaHttpDetailService httpDetail,
+                           CopyMangaHttpReaderService httpReader, ObjectMapper objectMapper,
+                           String cookie, String storageState) {
+        this(browser, httpDetail, httpReader, objectMapper, cookie, storageState,
+                (HttpClient) null, (ProviderResilienceGuard) null);
+    }
+
+    CopyMangaBrowserSource(MangaBrowserResolveService browser, CopyMangaHttpDetailService httpDetail,
+                           CopyMangaHttpReaderService httpReader, ObjectMapper objectMapper,
+                           String cookie, String storageState, HttpClient httpClient,
+                           ProviderResilienceGuard resilience) {
         this.browser = browser;
         this.httpDetail = httpDetail;
         this.httpReader = httpReader;
         this.objectMapper = objectMapper;
         this.cookie = cookie == null ? "" : cookie.trim();
         this.storageState = storageState == null ? "" : storageState.trim();
+        this.httpClient = httpClient;
+        this.resilience = resilience;
     }
 
     @Override
@@ -107,7 +132,7 @@ public class CopyMangaBrowserSource implements MangaSource {
                 .header("version", version)
                 .header("appVersion", version)
                 .GET().build();
-        HttpResponse<String> resp = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> resp = sendGuarded("rank", request);
         if (resp.statusCode() != 200) {
             throw new IllegalStateException("拷贝漫画 HTTP " + resp.statusCode());
         }
@@ -150,7 +175,7 @@ public class CopyMangaBrowserSource implements MangaSource {
                 .header("region", "1")
                 .header("webp", "1")
                 .GET().build();
-        HttpResponse<String> resp = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> resp = sendGuarded("version", request);
         if (resp.statusCode() != 200) {
             throw new IllegalStateException("拷贝漫画版本接口 HTTP " + resp.statusCode());
         }
@@ -239,7 +264,7 @@ public class CopyMangaBrowserSource implements MangaSource {
                 .header("region", "1")
                 .header("webp", "1")
                 .GET().build();
-        HttpResponse<String> resp = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> resp = sendGuarded("search_genre", request);
         if (resp.statusCode() != 200) {
             throw new ApiException(502, "SOURCE_UNAVAILABLE", "拷贝漫画题材请求 HTTP " + resp.statusCode());
         }
@@ -274,6 +299,17 @@ public class CopyMangaBrowserSource implements MangaSource {
             }
             throw error;
         }
+    }
+
+    private HttpResponse<String> sendGuarded(String operation, HttpRequest request) throws Exception {
+        if (httpClient == null) {
+            throw new IllegalStateException("CopyMangaBrowserSource HttpClient 未初始化");
+        }
+        if (resilience == null) {
+            return httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        }
+        return resilience.executeHttp("copymanga", operation,
+                () -> httpClient.send(request, HttpResponse.BodyHandlers.ofString()));
     }
 
     private Pages browserPages(String chapterId) throws Exception {

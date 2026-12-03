@@ -1,8 +1,8 @@
 package com.mangashelf.external;
 
 import com.mangashelf.config.ApiException;
+import com.mangashelf.config.ExternalHttpClients;
 import com.mangashelf.config.ProviderResilienceGuard;
-import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -32,7 +32,7 @@ import java.util.regex.Pattern;
 
 /**
  * SEO / GEO 文档渲染、高分专题榜单组装与 IndexNow 推送服务。
- * 持有单一可关闭 HttpClient，应用停机时通过 {@link PreDestroy} 优雅释放。
+ * 复用 {@link ExternalHttpClients} 管理的共享 HttpClient。
  */
 @Service
 public class SeoRenderService {
@@ -133,15 +133,15 @@ public class SeoRenderService {
             SeoRepository repo,
             @Value("${mangashelf.platform-id:mangashelf-instance-local}") String platformId,
             @Value("${mangashelf.indexnow-key:}") String configuredIndexNowKey,
+            ExternalHttpClients httpClients,
             ObjectProvider<ProviderResilienceGuard> resilienceProvider) {
         this(repo, deriveIndexNowKey(platformId, configuredIndexNowKey),
-                HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build(),
+                httpClients.client(Duration.ofSeconds(10), HttpClient.Redirect.NEVER),
                 resilienceProvider == null ? null : resilienceProvider.getIfAvailable());
     }
 
     SeoRenderService(SeoRepository repo) {
-        this(repo, deriveIndexNowKey("mangashelf-test", ""),
-                HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build(), null);
+        this(repo, deriveIndexNowKey("mangashelf-test", ""), null, null);
     }
 
     SeoRenderService(SeoRepository repo, String indexNowKey, HttpClient httpClient) {
@@ -154,11 +154,6 @@ public class SeoRenderService {
         this.indexNowKey = indexNowKey;
         this.httpClient = httpClient;
         this.resilience = resilience;
-    }
-
-    @PreDestroy
-    void shutdown() {
-        httpClient.close();
     }
 
     public String robotsTxt(String base) {
@@ -323,8 +318,11 @@ public class SeoRenderService {
                     .header("User-Agent", "GemiNeko-SEO/1.0")
                     .POST(HttpRequest.BodyPublishers.ofString(json.toString(), StandardCharsets.UTF_8))
                     .build();
+            if (httpClient == null) {
+                throw new ApiException(502, "INDEXNOW_FAILED", "IndexNow HTTP 客户端未初始化");
+            }
             HttpResponse<String> resp = resilience != null
-                    ? resilience.execute("indexnow", "push", () -> httpClient.send(pushReq, HttpResponse.BodyHandlers.ofString()))
+                    ? resilience.executeHttp("indexnow", "push", () -> httpClient.send(pushReq, HttpResponse.BodyHandlers.ofString()))
                     : httpClient.send(pushReq, HttpResponse.BodyHandlers.ofString());
             int status = resp.statusCode();
             if (status < 200 || status >= 300) {

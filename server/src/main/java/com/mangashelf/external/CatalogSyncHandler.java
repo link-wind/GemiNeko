@@ -1,12 +1,16 @@
 package com.mangashelf.external;
 
+import com.mangashelf.config.ExternalHttpClients;
 import com.mangashelf.config.HotspotCache;
+import com.mangashelf.config.ProviderResilienceGuard;
+import com.mangashelf.config.ProviderUnavailableException;
 import com.mangashelf.ingestion.Job;
 import com.mangashelf.ingestion.JobContext;
 import com.mangashelf.ingestion.JobHandler;
 import com.mangashelf.ingestion.JobResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -16,6 +20,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.Locale;
 
 /**
  * catalog.sync：拉取资源站 MacCMS 目录入资源目录层（M8 D2）。
@@ -35,23 +40,31 @@ public class CatalogSyncHandler implements JobHandler {
     private final ObjectMapper objectMapper;
     private final HotspotCache hotspotCache;
     private final CatalogRankingService rankingService;
-    private final HttpClient httpClient = HttpClient.newBuilder()
-            .connectTimeout(HTTP_TIMEOUT).build();
+    private final HttpClient httpClient;
+    private final ProviderResilienceGuard resilience;
 
     @org.springframework.beans.factory.annotation.Autowired
     public CatalogSyncHandler(ExternalRepository externals, CatalogItemWriter itemWriter,
                               ObjectMapper objectMapper, HotspotCache hotspotCache,
-                              CatalogRankingService rankingService) {
+                              CatalogRankingService rankingService,
+                              ExternalHttpClients httpClients,
+                              ObjectProvider<ProviderResilienceGuard> resilienceProvider) {
+        this(externals, itemWriter, objectMapper, hotspotCache, rankingService,
+                httpClients.client(HTTP_TIMEOUT, HttpClient.Redirect.NEVER),
+                resilienceProvider == null ? null : resilienceProvider.getIfAvailable());
+    }
+
+    CatalogSyncHandler(ExternalRepository externals, CatalogItemWriter itemWriter,
+                       ObjectMapper objectMapper, HotspotCache hotspotCache,
+                       CatalogRankingService rankingService,
+                       HttpClient httpClient, ProviderResilienceGuard resilience) {
         this.externals = externals;
         this.itemWriter = itemWriter;
         this.objectMapper = objectMapper;
         this.hotspotCache = hotspotCache;
         this.rankingService = rankingService;
-    }
-
-    public CatalogSyncHandler(ExternalRepository externals, CatalogItemWriter itemWriter,
-                              ObjectMapper objectMapper, HotspotCache hotspotCache) {
-        this(externals, itemWriter, objectMapper, hotspotCache, null);
+        this.httpClient = httpClient;
+        this.resilience = resilience;
     }
 
     @Override
@@ -148,12 +161,17 @@ public class CatalogSyncHandler implements JobHandler {
 
     /** 拉一页；瞬时网络/TLS 抖动自动短重试，持续失败抛出 TransientJobException 走任务级退避重试。 */
     private JsonNode fetch(JobContext ctx, ExternalSource source, String path) throws Exception {
-        HttpRequest request = HttpRequest.newBuilder(URI.create(source.baseUrl() + path))
+        URI uri = URI.create(source.baseUrl() + path);
+        HttpRequest request = HttpRequest.newBuilder(uri)
                 .timeout(HTTP_TIMEOUT).header("User-Agent", UA).GET().build();
+        String providerKey = syncProviderKey(uri);
         Exception lastErr = null;
         for (int attempt = 1; attempt <= 3; attempt++) {
             try {
-                HttpResponse<String> resp = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+                HttpResponse<String> resp = resilience != null
+                        ? resilience.executeHttp(providerKey, "fetch_page",
+                                () -> httpClient.send(request, HttpResponse.BodyHandlers.ofString()))
+                        : httpClient.send(request, HttpResponse.BodyHandlers.ofString());
                 if (resp.statusCode() >= 500 || resp.statusCode() == 429) {
                     throw new java.io.IOException("资源站返回瞬态 HTTP " + resp.statusCode());
                 }
@@ -162,9 +180,19 @@ public class CatalogSyncHandler implements JobHandler {
                 }
                 JsonNode d = objectMapper.readTree(resp.body());
                 return d.path("code").asInt(0) == 1 ? d : null;
+            } catch (ProviderUnavailableException e) {
+                throw new com.mangashelf.ingestion.TransientJobException(
+                        "UPSTREAM_CIRCUIT_OPEN", e.getMessage(), e);
             } catch (java.io.IOException e) {
                 lastErr = e;
                 log.warn("catalog sync fetch attempt {}/3 failed ({}): {}", attempt, path, e.getMessage());
+                if (resilience != null
+                        && resilience.circuitState(providerKey) == ProviderResilienceGuard.CircuitState.OPEN) {
+                    throw new com.mangashelf.ingestion.TransientJobException(
+                            "UPSTREAM_CIRCUIT_OPEN",
+                            "外部源 " + providerKey + " 已进入熔断保护期，停止短重试。",
+                            e);
+                }
                 if (attempt < 3) {
                     Thread.sleep(attempt == 1 ? 400L : 1000L);
                 }
@@ -174,6 +202,11 @@ public class CatalogSyncHandler implements JobHandler {
                 "UPSTREAM_TRANSIENT",
                 "资源站请求瞬时失败：" + (lastErr == null ? "unknown" : lastErr.getMessage()),
                 lastErr);
+    }
+
+    static String syncProviderKey(URI uri) {
+        String host = uri == null ? null : uri.getHost();
+        return "sync:catalog:" + (host == null || host.isBlank() ? "unknown" : host.toLowerCase(Locale.ROOT));
     }
 
     private long upsertPage(JobContext ctx, ExternalSource source, JsonNode d) {

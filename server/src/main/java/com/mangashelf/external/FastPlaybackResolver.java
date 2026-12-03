@@ -1,10 +1,12 @@
 package com.mangashelf.external;
 
 import com.mangashelf.config.ApiException;
+import com.mangashelf.config.ExternalHttpClients;
 import com.mangashelf.config.ProviderResilienceGuard;
-import com.mangashelf.config.ProviderUnavailableException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -33,7 +35,8 @@ import java.util.regex.Pattern;
  *    在 API 层直接通过 Java HttpClient 解码并单跳 HEAD 取 302 Location，省去 Outbox/MQ/Python 进程开销；
  * 3. 非直链或复杂加密播放器：返回 empty，交由现有异步 Worker + Playwright 嗅探处理。
  */
-final class FastPlaybackResolver {
+@Component
+public class FastPlaybackResolver {
 
     private static final Logger log = LoggerFactory.getLogger(FastPlaybackResolver.class);
     static final Duration FAST_TIMEOUT = Duration.ofSeconds(6);
@@ -46,21 +49,23 @@ final class FastPlaybackResolver {
     private static final Pattern PLAYER_AAAA = Pattern.compile(
             "player_aaaa\\s*=\\s*(\\{.*?\\})\\s*</script>", Pattern.DOTALL | Pattern.CASE_INSENSITIVE);
 
-    private static final HttpClient NO_REDIRECT_CLIENT = HttpClient.newBuilder()
-            .connectTimeout(FAST_TIMEOUT)
-            .followRedirects(HttpClient.Redirect.NEVER)
-            .build();
-
-    private static final HttpClient PAGE_CLIENT = HttpClient.newBuilder()
-            .connectTimeout(FAST_TIMEOUT)
-            .followRedirects(HttpClient.Redirect.NORMAL)
-            .build();
-
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private final HttpClient noRedirectClient;
+    private final HttpClient pageClient;
 
     record ResolvedMedia(String playUrl, String playKind) {}
 
-    private FastPlaybackResolver() {}
+    @Autowired
+    public FastPlaybackResolver(ExternalHttpClients httpClients) {
+        this(httpClients.client(FAST_TIMEOUT, HttpClient.Redirect.NEVER),
+                httpClients.client(FAST_TIMEOUT, HttpClient.Redirect.NORMAL));
+    }
+
+    FastPlaybackResolver(HttpClient noRedirectClient, HttpClient pageClient) {
+        this.noRedirectClient = noRedirectClient;
+        this.pageClient = pageClient;
+    }
 
     /** 若地址本身即为 http(s) 的 .m3u8 / .mp4 直链，返回 "hls" 或 "mp4"，否则返回 null。 */
     static String directVideoKind(String url) {
@@ -95,7 +100,7 @@ final class FastPlaybackResolver {
     }
 
     /** 尝试纯 HTTP 同步解码 MacCMS 播放页，仅在命中真实视频直链时返回。 */
-    static Optional<ResolvedMedia> tryResolveMacCms(String episodeUrl, String referer, String cookie) {
+    Optional<ResolvedMedia> tryResolveMacCms(String episodeUrl, String referer, String cookie) {
         return tryResolveMacCms(episodeUrl, referer, cookie, System.nanoTime() + FAST_TIMEOUT.toNanos(),
                 null, null);
     }
@@ -109,9 +114,9 @@ final class FastPlaybackResolver {
         }
     }
 
-    static Optional<ResolvedMedia> tryResolveMacCms(String episodeUrl, String referer, String cookie,
-                                                     long deadlineNanos, ProviderResilienceGuard resilience,
-                                                     String providerKey) {
+    Optional<ResolvedMedia> tryResolveMacCms(String episodeUrl, String referer, String cookie,
+                                             long deadlineNanos, ProviderResilienceGuard resilience,
+                                             String providerKey) {
         long remainingAtStart = deadlineNanos - System.nanoTime();
         if (episodeUrl == null || episodeUrl.isBlank() || remainingAtStart <= 0) {
             return Optional.empty();
@@ -148,8 +153,8 @@ final class FastPlaybackResolver {
         return Optional.empty();
     }
 
-    private static Optional<ResolvedMedia> resolvePage(HttpRequest.Builder request, long deadline,
-                                                       long remainingAtStart)
+    private Optional<ResolvedMedia> resolvePage(HttpRequest.Builder request, long deadline,
+                                                long remainingAtStart)
             throws IOException, InterruptedException, ProviderResilienceGuard.CallerBudgetExceededException {
         var response = fetchPage(request, deadline, remainingAtStart);
         checkPageStatus(response.statusCode());
@@ -164,16 +169,16 @@ final class FastPlaybackResolver {
         return Optional.of(new ResolvedMedia(finalUrl, finalKind != null ? finalKind : kind));
     }
 
-    private static HttpResponse<String> fetchPage(HttpRequest.Builder request, long deadline,
-                                                  long remainingAtStart)
+    private HttpResponse<String> fetchPage(HttpRequest.Builder request, long deadline,
+                                           long remainingAtStart)
             throws IOException, InterruptedException, ProviderResilienceGuard.CallerBudgetExceededException {
         try {
-            return sendWithinBudget(PAGE_CLIENT, request, HttpResponse.BodyHandlers.ofString(),
+            return sendWithinBudget(pageClient, request, HttpResponse.BodyHandlers.ofString(),
                     deadline, remainingAtStart);
         } catch (IOException e) {
             if (deadline - System.nanoTime() <= RETRY_DELAY.toNanos()) throw e;
             Thread.sleep(RETRY_DELAY);
-            return sendWithinBudget(PAGE_CLIENT, request, HttpResponse.BodyHandlers.ofString(),
+            return sendWithinBudget(pageClient, request, HttpResponse.BodyHandlers.ofString(),
                     deadline, remainingAtStart);
         }
     }
@@ -195,7 +200,7 @@ final class FastPlaybackResolver {
     }
 
     /** 发一次不跟随重定向的 HEAD 请求，若 301/302 Location 仍是视频地址则返回该直链。 */
-    private static String probeSingleRedirect(String url, long deadline, long remainingAtStart)
+    private String probeSingleRedirect(String url, long deadline, long remainingAtStart)
             throws IOException, InterruptedException, ProviderResilienceGuard.CallerBudgetExceededException {
         try {
             URI base = URI.create(url);
@@ -203,7 +208,7 @@ final class FastPlaybackResolver {
                     .header("User-Agent", DEFAULT_UA)
                     .method("HEAD", HttpRequest.BodyPublishers.noBody());
             HttpResponse<Void> resp = sendWithinBudget(
-                    NO_REDIRECT_CLIENT, request, HttpResponse.BodyHandlers.discarding(),
+                    noRedirectClient, request, HttpResponse.BodyHandlers.discarding(),
                     deadline, remainingAtStart);
             int code = resp.statusCode();
             checkUpstreamStatus(code);

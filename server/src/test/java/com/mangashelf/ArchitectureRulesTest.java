@@ -1,8 +1,10 @@
 package com.mangashelf;
 
+import com.mangashelf.config.ExternalHttpClients;
 import com.tngtech.archunit.core.domain.Dependency;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.domain.JavaMethodReference;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.lang.ArchCondition;
@@ -13,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
+import java.net.http.HttpClient;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -28,13 +31,15 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 模块化单体架构门禁（ADR-001 / Wave 1-A ~ 1-C 全部零例外生效）：
- * 1. 全仓 10 个顶层模块构成严格 DAG（零循环依赖）；
- * 2. config 不得反向依赖任何其他业务或基础设施模块；
- * 3. ingestion 不得反向依赖任何业务模块；
- * 4. 全仓零跨模块直连内部 *Repository（跨模块访问一律经由归属模块公开 Service）；
- * 5. 全仓 Controller 零直连 JdbcTemplate；
- * 6. CatalogItemWriter 与 BangumiService 禁止直接依赖 JdbcTemplate。
+ * 模块化单体架构门禁（ADR-001 / Wave 1-A ~ 4-A 全部 8 条零例外生效）：
+ * 1. config 不得反向依赖任何其他业务或基础设施模块；
+ * 2. ingestion 不得反向依赖任何业务模块；
+ * 3. CatalogItemWriter 禁止直接依赖 JdbcTemplate 写 works 表；
+ * 4. 全仓 Controller 零直连 JdbcTemplate；
+ * 5. BangumiService 禁止直接依赖 JdbcTemplate；
+ * 6. 全仓零跨模块直连内部 *Repository（跨模块访问一律经由归属模块公开 Service）；
+ * 7. 全仓 10 个顶层模块构成严格 DAG（零循环依赖）；
+ * 8. 全仓除 ExternalHttpClients 外禁止生产类直接调用或方法引用 HttpClient.newBuilder / newHttpClient。
  */
 class ArchitectureRulesTest {
 
@@ -169,6 +174,34 @@ class ArchitectureRulesTest {
             }
         }
         assertTrue(cycles.isEmpty(), "检测到顶层模块循环依赖: " + cycles);
+    }
+
+    @Test
+    void onlyExternalHttpClientsMayCreateHttpClients() {
+        ArchCondition<JavaClass> referenceForbiddenHttpClientFactories =
+                new ArchCondition<>("reference HttpClient::newBuilder or HttpClient::newHttpClient") {
+                    @Override
+                    public void check(JavaClass origin, ConditionEvents events) {
+                        for (JavaMethodReference ref : origin.getMethodReferencesFromSelf()) {
+                            var target = ref.getTarget();
+                            if (HttpClient.class.getName().equals(target.getOwner().getName())
+                                    && ("newBuilder".equals(target.getName()) || "newHttpClient".equals(target.getName()))) {
+                                events.add(SimpleConditionEvent.satisfied(
+                                        origin,
+                                        origin.getName() + " 禁止方法引用 HttpClient::" + target.getName()));
+                            }
+                        }
+                    }
+                };
+
+        noClasses()
+                .that().resideInAPackage("com.mangashelf..")
+                .and().doNotHaveFullyQualifiedName(ExternalHttpClients.class.getName())
+                .should().callMethod(HttpClient.class, "newBuilder")
+                .orShould().callMethod(HttpClient.class, "newHttpClient")
+                .orShould(referenceForbiddenHttpClientFactories)
+                .because("全仓外部 HTTP 客户端必须统一经由 ExternalHttpClients 工厂创建与关闭（Wave 4-A）")
+                .check(imported);
     }
 
     private static List<String> findShortestCycle(String start, Map<String, Set<String>> graph) {

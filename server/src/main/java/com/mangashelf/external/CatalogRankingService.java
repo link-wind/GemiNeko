@@ -1,19 +1,21 @@
 package com.mangashelf.external;
 
+import com.mangashelf.config.ExternalHttpClients;
 import com.mangashelf.config.HotspotCache;
 import com.mangashelf.config.MangaShelfProperties;
+import com.mangashelf.config.ProviderResilienceGuard;
+import com.mangashelf.config.ProviderUnavailableException;
 import com.mangashelf.external.manga.BilibiliHttpClient;
 import com.mangashelf.external.manga.MangaCatalogRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.net.InetSocketAddress;
-import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -60,6 +62,7 @@ public class CatalogRankingService {
     private final HotspotCache hotspotCache;
     private final BilibiliHttpClient bilibiliClient;
     private final MangaCatalogRepository mangaCatalog;
+    private final ProviderResilienceGuard resilience;
 
     public record RecomputeStats(int animeUpdated, int mangaUpdated) {}
 
@@ -77,22 +80,27 @@ public class CatalogRankingService {
     @Autowired
     public CatalogRankingService(MangaShelfProperties props, JdbcTemplate jdbc, ObjectMapper objectMapper,
                                  HotspotCache hotspotCache, BilibiliHttpClient bilibiliClient,
-                                 MangaCatalogRepository mangaCatalog) {
+                                 MangaCatalogRepository mangaCatalog,
+                                 ExternalHttpClients httpClients,
+                                 ObjectProvider<ProviderResilienceGuard> resilienceProvider) {
+        this(jdbc, objectMapper, hotspotCache, bilibiliClient, mangaCatalog,
+                httpClients.optionalHttpProxy(
+                        props == null || props.bangumi() == null ? null : props.bangumi().proxy(),
+                        TIMEOUT, HttpClient.Redirect.NORMAL),
+                resilienceProvider == null ? null : resilienceProvider.getIfAvailable());
+    }
+
+    CatalogRankingService(JdbcTemplate jdbc, ObjectMapper objectMapper,
+                          HotspotCache hotspotCache, BilibiliHttpClient bilibiliClient,
+                          MangaCatalogRepository mangaCatalog, HttpClient httpClient,
+                          ProviderResilienceGuard resilience) {
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.hotspotCache = hotspotCache;
         this.bilibiliClient = bilibiliClient;
         this.mangaCatalog = mangaCatalog;
-        var builder = HttpClient.newBuilder()
-                .connectTimeout(TIMEOUT)
-                .followRedirects(HttpClient.Redirect.NORMAL);
-        var cfg = props.bangumi();
-        if (cfg != null && cfg.proxy() != null && !cfg.proxy().isBlank()) {
-            URI uri = BangumiService.resolveProxyUri(cfg.proxy());
-            builder.proxy(ProxySelector.of(new InetSocketAddress(
-                    uri.getHost(), uri.getPort() == -1 ? 80 : uri.getPort())));
-        }
-        this.httpClient = builder.build();
+        this.httpClient = httpClient;
+        this.resilience = resilience;
     }
 
     /** 毫秒级重算全站番剧与漫画的跨源地区传播、贝叶斯评分与综合推荐分。 */
@@ -294,12 +302,30 @@ public class CatalogRankingService {
         int matchedBgm = 0;
         int matchedAni = 0;
         int regionUpdated = 0;
+        boolean bgmCircuitOpen = false;
+        boolean aniCircuitOpen = false;
 
         for (int i = 0; i < rows.size(); i++) {
+            if (bgmCircuitOpen && aniCircuitOpen) {
+                log.warn("anime ranking enrich stopped early: sync:bangumi and sync:anilist circuits are open");
+                break;
+            }
             Candidate c = rows.get(i);
             checked++;
             try {
-                BgmHit bgm = searchBangumiBest(c.name(), 2);
+                boolean incompleteDueToCircuit = false;
+                BgmHit bgm = null;
+                if (!bgmCircuitOpen) {
+                    try {
+                        bgm = searchBangumiBest(c.name(), 2);
+                    } catch (ProviderUnavailableException e) {
+                        bgmCircuitOpen = true;
+                        incompleteDueToCircuit = true;
+                        log.warn("anime ranking enrich bangumi circuit open: {}", e.getMessage());
+                    }
+                } else {
+                    incompleteDueToCircuit = true;
+                }
                 Double bgmScore = null;
                 int bgmVotes = 0;
                 CatalogRanking.RegionInfo bestRegion = CatalogRanking.RegionInfo.of(c.region(), c.conf());
@@ -324,17 +350,35 @@ public class CatalogRankingService {
                 Integer aniPop = null;
                 String aniCover = null;
                 if (bgmScore == null || bestRegion.confidence() < CatalogRanking.CONF_OFFICIAL_AREA) {
-                    AniMeta ani = queryAniList("ANIME", c.name(), altQuery);
-                    if (ani != null) {
-                        matchedAni++;
-                        aniScore = ani.averageScore();
-                        aniPop = ani.popularity();
-                        aniCover = ani.coverUrl();
-                        CatalogRanking.RegionInfo aniReg = CatalogRanking.fromAniListCountry(ani.countryOfOrigin());
-                        if (aniReg.confidence() >= bestRegion.confidence() && !CatalogRanking.REGION_UNKNOWN.equals(aniReg.region())) {
-                            bestRegion = aniReg;
+                    if (!aniCircuitOpen) {
+                        try {
+                            AniMeta ani = queryAniList("ANIME", c.name(), altQuery);
+                            if (ani != null) {
+                                matchedAni++;
+                                aniScore = ani.averageScore();
+                                aniPop = ani.popularity();
+                                aniCover = ani.coverUrl();
+                                CatalogRanking.RegionInfo aniReg = CatalogRanking.fromAniListCountry(ani.countryOfOrigin());
+                                if (aniReg.confidence() >= bestRegion.confidence() && !CatalogRanking.REGION_UNKNOWN.equals(aniReg.region())) {
+                                    bestRegion = aniReg;
+                                }
+                            }
+                        } catch (ProviderUnavailableException e) {
+                            aniCircuitOpen = true;
+                            incompleteDueToCircuit = true;
+                            log.warn("anime ranking enrich anilist circuit open: {}", e.getMessage());
                         }
+                    } else {
+                        incompleteDueToCircuit = true;
                     }
+                }
+
+                if (incompleteDueToCircuit && bgm == null && aniScore == null) {
+                    if (bgmCircuitOpen && aniCircuitOpen) {
+                        log.warn("anime ranking enrich stopped early: sync:bangumi and sync:anilist circuits are open");
+                        break;
+                    }
+                    continue;
                 }
 
                 CatalogRanking.FusedRating fused = CatalogRanking.fuseRatings(bgmScore, bgmVotes, aniScore, aniPop);
@@ -351,7 +395,7 @@ public class CatalogRankingService {
                                external_rating = COALESCE(?, external_rating),
                                external_rating_count = GREATEST(external_rating_count, ?),
                                hd_cover_url = CASE WHEN hd_cover_url = '' AND ? <> '' THEN ? ELSE hd_cover_url END,
-                               enriched_at = now()
+                               enriched_at = CASE WHEN ? THEN enriched_at ELSE now() END
                          WHERE id = ?
                         """,
                         bestRegion.confidence(), bestRegion.region(), bestRegion.region(),
@@ -360,6 +404,7 @@ public class CatalogRankingService {
                         fused == null ? null : fused.rawScore(),
                         fused == null ? 0 : fused.votes(),
                         aniCover == null ? "" : aniCover, aniCover == null ? "" : aniCover,
+                        incompleteDueToCircuit,
                         c.id());
             } catch (InterruptedException ie) {
                 Thread.currentThread().interrupt();
@@ -369,6 +414,9 @@ public class CatalogRankingService {
                 jdbc.update("UPDATE external_catalog_items SET enriched_at = now() WHERE id = ?", c.id());
             }
 
+            if (bgmCircuitOpen && aniCircuitOpen) {
+                break;
+            }
             if (i + 1 < rows.size()) {
                 sleepQuietly(220);
             }
@@ -426,11 +474,29 @@ public class CatalogRankingService {
                     rs.getString("best_region"),
                     rs.getInt("max_conf")), safeLimit);
 
+            boolean bgmCircuitOpen = false;
+            boolean aniCircuitOpen = false;
             for (int i = 0; i < rows.size(); i++) {
+                if (bgmCircuitOpen && aniCircuitOpen) {
+                    log.warn("manga ranking enrich stopped early: sync:bangumi and sync:anilist circuits are open");
+                    break;
+                }
                 Candidate c = rows.get(i);
                 checked++;
                 try {
-                    BgmHit bgm = searchBangumiBest(c.name(), 1);
+                    boolean incompleteDueToCircuit = false;
+                    BgmHit bgm = null;
+                    if (!bgmCircuitOpen) {
+                        try {
+                            bgm = searchBangumiBest(c.name(), 1);
+                        } catch (ProviderUnavailableException e) {
+                            bgmCircuitOpen = true;
+                            incompleteDueToCircuit = true;
+                            log.warn("manga ranking enrich bangumi circuit open: {}", e.getMessage());
+                        }
+                    } else {
+                        incompleteDueToCircuit = true;
+                    }
                     Double bgmScore = null;
                     int bgmVotes = 0;
                     CatalogRanking.RegionInfo bestRegion = CatalogRanking.RegionInfo.of(c.region(), c.conf());
@@ -450,16 +516,34 @@ public class CatalogRankingService {
                     Integer aniScore = null;
                     Integer aniPop = null;
                     if (bgmScore == null || bestRegion.confidence() < CatalogRanking.CONF_OFFICIAL_AREA) {
-                        AniMeta ani = queryAniList("MANGA", c.name(), altQuery);
-                        if (ani != null) {
-                            matchedAni++;
-                            aniScore = ani.averageScore();
-                            aniPop = ani.popularity();
-                            CatalogRanking.RegionInfo aniReg = CatalogRanking.fromAniListCountry(ani.countryOfOrigin());
-                            if (aniReg.confidence() >= bestRegion.confidence() && !CatalogRanking.REGION_UNKNOWN.equals(aniReg.region())) {
-                                bestRegion = aniReg;
+                        if (!aniCircuitOpen) {
+                            try {
+                                AniMeta ani = queryAniList("MANGA", c.name(), altQuery);
+                                if (ani != null) {
+                                    matchedAni++;
+                                    aniScore = ani.averageScore();
+                                    aniPop = ani.popularity();
+                                    CatalogRanking.RegionInfo aniReg = CatalogRanking.fromAniListCountry(ani.countryOfOrigin());
+                                    if (aniReg.confidence() >= bestRegion.confidence() && !CatalogRanking.REGION_UNKNOWN.equals(aniReg.region())) {
+                                        bestRegion = aniReg;
+                                    }
+                                }
+                            } catch (ProviderUnavailableException e) {
+                                aniCircuitOpen = true;
+                                incompleteDueToCircuit = true;
+                                log.warn("manga ranking enrich anilist circuit open: {}", e.getMessage());
                             }
+                        } else {
+                            incompleteDueToCircuit = true;
                         }
+                    }
+
+                    if (incompleteDueToCircuit && bgm == null && aniScore == null) {
+                        if (bgmCircuitOpen && aniCircuitOpen) {
+                            log.warn("manga ranking enrich stopped early: sync:bangumi and sync:anilist circuits are open");
+                            break;
+                        }
+                        continue;
                     }
 
                     CatalogRanking.FusedRating fused = CatalogRanking.fuseRatings(bgmScore, bgmVotes, aniScore, aniPop);
@@ -474,7 +558,7 @@ public class CatalogRankingService {
                                    region_confidence = GREATEST(region_confidence, ?),
                                    rating = COALESCE(?, rating),
                                    rating_count = GREATEST(rating_count, ?),
-                                   enriched_at = now()
+                                   enriched_at = CASE WHEN ? THEN enriched_at ELSE now() END
                              WHERE COALESCE(NULLIF(title_key, ''), source || ':' || source_item_id) = ?
                             """,
                             bestRegion.confidence(), bestRegion.region(), bestRegion.region(),
@@ -482,6 +566,7 @@ public class CatalogRankingService {
                             bestRegion.confidence(),
                             fused == null ? null : fused.rawScore(),
                             fused == null ? 0 : fused.votes(),
+                            incompleteDueToCircuit,
                             c.groupKey());
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
@@ -494,6 +579,9 @@ public class CatalogRankingService {
                             """, c.groupKey());
                 }
 
+                if (bgmCircuitOpen && aniCircuitOpen) {
+                    break;
+                }
                 if (i + 1 < rows.size()) {
                     sleepQuietly(220);
                 }
@@ -549,6 +637,9 @@ public class CatalogRankingService {
                     }
                     if (count < pageSize) break;
                     sleepQuietly(120);
+                } catch (ProviderUnavailableException e) {
+                    log.warn("bilibili region sync aborted due to resilience guard: {}", e.getMessage());
+                    return synced;
                 } catch (Exception e) {
                     log.warn("bilibili area {} page {} sync failed: {}", areaId, page, e.getMessage());
                     break;
@@ -587,6 +678,9 @@ public class CatalogRankingService {
                          WHERE subject_id = ?
                         """, score, total, rank, sid);
                 refreshed++;
+            } catch (ProviderUnavailableException e) {
+                log.warn("refresh bangumi subject votes aborted due to resilience guard: {}", e.getMessage());
+                break;
             } catch (Exception e) {
                 log.debug("refresh bangumi subject {} votes failed: {}", sid, e.getMessage());
             }
@@ -613,8 +707,12 @@ public class CatalogRankingService {
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
                 .build();
-        HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> resp = sendGuarded("sync:bangumi", "search_subject", req);
         if (resp.statusCode() == 429) {
+            if (isCircuitOpen("sync:bangumi")) {
+                throw new ProviderUnavailableException("sync:bangumi", "CIRCUIT_OPEN",
+                        "sync:bangumi 限流触发熔断，停止退避等待。");
+            }
             Thread.sleep(3000);
             return null;
         }
@@ -689,8 +787,12 @@ public class CatalogRankingService {
                     .header("Accept", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload)))
                     .build();
-            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> resp = sendGuarded("sync:anilist", "search_media", req);
             if (resp.statusCode() == 429) {
+                if (isCircuitOpen("sync:anilist")) {
+                    throw new ProviderUnavailableException("sync:anilist", "CIRCUIT_OPEN",
+                            "sync:anilist 限流触发熔断，停止退避等待。");
+                }
                 log.warn("AniList rate limited (429) during ranking enrich, backing off 4s");
                 Thread.sleep(4000);
                 continue;
@@ -760,11 +862,23 @@ public class CatalogRankingService {
                 .header("User-Agent", UA)
                 .header("Accept", "application/json")
                 .GET().build();
-        HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> resp = sendGuarded("sync:bangumi", "get_subject", req);
         if (resp.statusCode() != 200) {
             throw new IllegalStateException("HTTP " + resp.statusCode());
         }
         return objectMapper.readTree(resp.body());
+    }
+
+    private HttpResponse<String> sendGuarded(String provider, String operation, HttpRequest req) throws Exception {
+        if (resilience == null) {
+            return httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+        }
+        return resilience.executeHttp(provider, operation, () -> httpClient.send(req, HttpResponse.BodyHandlers.ofString()));
+    }
+
+    private boolean isCircuitOpen(String provider) {
+        return resilience != null
+                && resilience.circuitState(provider) == ProviderResilienceGuard.CircuitState.OPEN;
     }
 
     private static Double extractBgmScore(JsonNode x) {
