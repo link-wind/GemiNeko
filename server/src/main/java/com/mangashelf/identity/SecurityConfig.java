@@ -47,6 +47,8 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http, TokenService tokenService) throws Exception {
         var notifications = PathPatternRequestMatcher.withDefaults().matcher("/api/v1/me/notifications/**");
+        var adminCinemaRoot = PathPatternRequestMatcher.withDefaults().matcher("/api/v1/admin/cinema/sources");
+        var adminCinemaSub = PathPatternRequestMatcher.withDefaults().matcher("/api/v1/admin/cinema/sources/**");
         var trustResolver = new AuthenticationTrustResolverImpl();
         http
                 .csrf(csrf -> csrf
@@ -95,7 +97,8 @@ public class SecurityConfig {
                                 "/api/v1/calendar", "/api/v1/calendar/seasons", "/api/v1/calendar/ics",
                                 "/api/v1/danmaku",
                                 "/api/v1/external-episodes/*/resolve",
-                                "/api/v1/external-sources")
+                                "/api/v1/external-sources",
+                                "/api/v1/cinema/**")
                         .permitAll()
                         // 站内检索：POST 但只读语义，访客只召回公开内容（DESIGN 3.3）
                         .requestMatchers(org.springframework.http.HttpMethod.POST,
@@ -106,8 +109,10 @@ public class SecurityConfig {
                                 "/api/v1/external-episodes/*/resolve",
                                 "/api/v1/catalog-items/*/extra-lines")
                         .permitAll()
-                        // 个人站内通知收件箱仅面向交互式浏览器会话，禁止外部受限 Bearer API Token 访问（DESIGN 17.1）
-                        .requestMatchers("/api/v1/me/notifications", "/api/v1/me/notifications/**")
+                        // 个人站内通知收件箱与影视片源管理端仅面向交互式浏览器会话，禁止外部受限 Bearer API Token 访问（DESIGN 17.1）
+                        .requestMatchers(
+                                "/api/v1/me/notifications", "/api/v1/me/notifications/**",
+                                "/api/v1/admin/cinema/sources", "/api/v1/admin/cinema/sources/**")
                         .access((authentication, context) -> {
                             var currentAuth = authentication.get();
                             if (currentAuth == null || !trustResolver.isAuthenticated(currentAuth)) {
@@ -124,9 +129,12 @@ public class SecurityConfig {
                         .authenticationEntryPoint((req, res, ex) ->
                                 writeError(res, 401, "UNAUTHENTICATED", "需要登录。"))
                         .accessDeniedHandler((req, res, ex) -> {
-                            // CSRF 检查先于授权检查，访客写通知端点仍返回 401。
+                            // CSRF 检查先于授权检查，未登录访客写通知或影视管理端点仍返回 401。
                             var authentication = SecurityContextHolder.getContext().getAuthentication();
-                            if (notifications.matches(req) && !trustResolver.isAuthenticated(authentication)) {
+                            boolean guest401Path = notifications.matches(req)
+                                    || adminCinemaRoot.matches(req)
+                                    || adminCinemaSub.matches(req);
+                            if (guest401Path && !trustResolver.isAuthenticated(authentication)) {
                                 writeError(res, 401, "UNAUTHENTICATED", "需要登录。");
                             } else {
                                 writeError(res, 403, "FORBIDDEN", "无权访问该资源。");

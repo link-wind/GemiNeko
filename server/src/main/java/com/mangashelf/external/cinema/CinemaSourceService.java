@@ -1,0 +1,436 @@
+package com.mangashelf.external.cinema;
+
+import com.mangashelf.config.ApiException;
+import com.mangashelf.config.MangaShelfProperties;
+import jakarta.annotation.PreDestroy;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
+
+/**
+ * 影视片源管理服务：
+ * - 所有 URL 与 DNS 防 SSRF 校验均在数据库事务外完成，严禁持锁占死 HikariCP 连接池；
+ * - 写操作经 {@link TransactionTemplate} 提交后再失效 {@link CinemaCache} 并推进缓存代际号；
+ * - 批量测活具备独立总时间预算与真中断取消能力。
+ */
+@Service
+public class CinemaSourceService {
+
+    private static final Pattern SOURCE_KEY_PATTERN = Pattern.compile("^[a-z0-9][a-z0-9_-]{0,63}$");
+    private static final int MAX_NAME_LEN = 120;
+    private static final int MAX_IMPORT_ENTRIES = 200;
+
+    public record SourceUpsertRequest(
+            String sourceKey,
+            String name,
+            String apiUrl,
+            String detailUrl,
+            Boolean isAdult,
+            Boolean enabled,
+            Integer priority) {
+    }
+
+    public record RejectedSite(String key, String reason) {
+    }
+
+    public record MoonTvImportResult(
+            String mode,
+            int imported,
+            int updated,
+            int skipped,
+            int deleted,
+            List<RejectedSite> rejected) {
+    }
+
+    public record MoonTvSiteExport(String api, String name, String detail, boolean is_adult) {
+    }
+
+    public record MoonTvExport(int cache_time, Map<String, MoonTvSiteExport> api_site) {
+    }
+
+    private record ValidatedSite(
+            String sourceKey,
+            String name,
+            String apiUrl,
+            String detailUrl,
+            boolean isAdult,
+            int priority) {
+    }
+
+    private final CinemaSourceRepository repository;
+    private final CinemaUriValidator uriValidator;
+    private final MacCmsClient macCmsClient;
+    private final CinemaCache cache;
+    private final TransactionTemplate tx;
+    private final int maxConcurrency;
+    private final int sourceTimeoutMs;
+    private final ExecutorService checkExecutor = Executors.newVirtualThreadPerTaskExecutor();
+
+    public CinemaSourceService(CinemaSourceRepository repository,
+                               CinemaUriValidator uriValidator,
+                               MacCmsClient macCmsClient,
+                               CinemaCache cache,
+                               TransactionTemplate tx,
+                               MangaShelfProperties props) {
+        this.repository = repository;
+        this.uriValidator = uriValidator;
+        this.macCmsClient = macCmsClient;
+        this.cache = cache;
+        this.tx = tx;
+        MangaShelfProperties.Cinema cfg = props.effectiveCinema();
+        this.maxConcurrency = cfg.effectiveMaxConcurrency();
+        this.sourceTimeoutMs = cfg.effectiveSourceTimeoutMs();
+    }
+
+    public List<CinemaSource> listAll() {
+        return repository.findAll();
+    }
+
+    public CinemaSource create(SourceUpsertRequest req) {
+        if (req == null) {
+            throw new ApiException(400, "INVALID_REQUEST", "请求体不能为空。");
+        }
+        // DNS 与 URL 校验在事务外完成
+        String key = normalizeSourceKey(req.sourceKey());
+        String name = normalizeName(req.name());
+        String apiUrl = uriValidator.parseAndValidate(req.apiUrl(), "apiUrl").toString();
+        String detailUrl = validateOptionalDetailUrl(req.detailUrl());
+        boolean isAdult = Boolean.TRUE.equals(req.isAdult());
+        boolean enabled = req.enabled() == null || req.enabled();
+        int priority = validatePriority(req.priority());
+
+        CinemaSource created = tx.execute(status -> {
+            if (repository.findBySourceKey(key).isPresent()) {
+                throw new ApiException(409, "SOURCE_KEY_EXISTS", "片源标识已存在：" + key);
+            }
+            try {
+                return repository.insert(key, name, apiUrl, detailUrl, isAdult, enabled, priority);
+            } catch (DataIntegrityViolationException e) {
+                throw new ApiException(409, "SOURCE_CONFLICT", "片源标识重复或字段不满足约束。");
+            }
+        });
+        cache.invalidateAllMacCms();
+        return created;
+    }
+
+    public CinemaSource update(UUID id, SourceUpsertRequest req) {
+        if (req == null) {
+            throw new ApiException(400, "INVALID_REQUEST", "请求体不能为空。");
+        }
+        // 预先在事务外完成外部 URL / DNS 校验
+        String validatedKey = req.sourceKey() == null ? null : normalizeSourceKey(req.sourceKey());
+        String validatedName = req.name() == null ? null : normalizeName(req.name());
+        String validatedApiUrl = req.apiUrl() == null
+                ? null
+                : uriValidator.parseAndValidate(req.apiUrl(), "apiUrl").toString();
+        String validatedDetailUrl = req.detailUrl() == null
+                ? null
+                : validateOptionalDetailUrl(req.detailUrl());
+        Integer validatedPriority = req.priority() == null ? null : validatePriority(req.priority());
+
+        CinemaSource updated = tx.execute(status -> {
+            CinemaSource existing = repository.findById(id)
+                    .orElseThrow(() -> new ApiException(404, "SOURCE_NOT_FOUND", "片源不存在。"));
+
+            String key = validatedKey == null ? existing.sourceKey() : validatedKey;
+            String name = validatedName == null ? existing.name() : validatedName;
+            String apiUrl = validatedApiUrl == null ? existing.apiUrl() : validatedApiUrl;
+            String detailUrl = validatedDetailUrl == null ? existing.detailUrl() : validatedDetailUrl;
+            boolean isAdult = req.isAdult() == null ? existing.isAdult() : req.isAdult();
+            boolean enabled = req.enabled() == null ? existing.enabled() : req.enabled();
+            int priority = validatedPriority == null ? existing.priority() : validatedPriority;
+            boolean apiChanged = !apiUrl.equals(existing.apiUrl());
+
+            if (!key.equals(existing.sourceKey()) && repository.findBySourceKey(key).isPresent()) {
+                throw new ApiException(409, "SOURCE_KEY_EXISTS", "片源标识已存在：" + key);
+            }
+            try {
+                return repository.update(id, key, name, apiUrl, detailUrl, isAdult, enabled, priority, apiChanged)
+                        .orElseThrow(() -> new ApiException(404, "SOURCE_NOT_FOUND", "片源不存在。"));
+            } catch (DataIntegrityViolationException e) {
+                throw new ApiException(409, "SOURCE_CONFLICT", "片源标识重复或字段不满足约束。");
+            }
+        });
+        cache.invalidateAllMacCms();
+        return updated;
+    }
+
+    public void delete(UUID id) {
+        tx.executeWithoutResult(status -> {
+            if (!repository.deleteById(id)) {
+                throw new ApiException(404, "SOURCE_NOT_FOUND", "片源不存在。");
+            }
+        });
+        cache.invalidateAllMacCms();
+    }
+
+    /**
+     * 兼容 MoonTV config.json 批量导入：
+     * - 所有 URL / DNS SSRF 校验在数据库事务外逐条执行，绝不在事务内阻塞连接池；
+     * - 最多支持单批 200 条站点；replace 模式下禁止空 api_site 或全部被拦截时误清空现有源。
+     */
+    public MoonTvImportResult importMoonTv(JsonNode body) {
+        if (body == null || !body.isObject()) {
+            throw new ApiException(400, "INVALID_JSON", "导入内容必须是合法的 JSON 对象。");
+        }
+        String mode = body.path("mode").asText("merge").trim().toLowerCase(Locale.ROOT);
+        if (!"merge".equals(mode) && !"replace".equals(mode)) {
+            throw new ApiException(400, "INVALID_MODE", "导入模式仅支持 merge 或 replace。");
+        }
+        JsonNode configRoot = body.has("config") && body.get("config").isObject() ? body.get("config") : body;
+        JsonNode apiSite = configRoot.get("api_site");
+        if (apiSite == null || !apiSite.isObject()) {
+            throw new ApiException(400, "MISSING_API_SITE", "缺少标准 MoonTV api_site 对象字段。");
+        }
+        if (apiSite.size() > MAX_IMPORT_ENTRIES) {
+            throw new ApiException(400, "IMPORT_TOO_LARGE",
+                    "单次最多导入 " + MAX_IMPORT_ENTRIES + " 个片源，当前包含 " + apiSite.size() + " 条。");
+        }
+        if ("replace".equals(mode) && apiSite.isEmpty()) {
+            throw new ApiException(400, "REPLACE_EMPTY_NOT_ALLOWED",
+                    "replace 模式至少需要包含 1 条合法片源，如需清空请逐条删除。");
+        }
+
+        List<ValidatedSite> valid = new ArrayList<>();
+        List<RejectedSite> rejected = new ArrayList<>();
+        Set<String> seenKeys = new LinkedHashSet<>();
+        int index = 0;
+
+        for (Map.Entry<String, JsonNode> entry : apiSite.properties()) {
+            index++;
+            String rawKey = entry.getKey() == null ? "" : entry.getKey().trim();
+            String normKey = rawKey.toLowerCase(Locale.ROOT);
+            JsonNode siteNode = entry.getValue();
+            if (!SOURCE_KEY_PATTERN.matcher(normKey).matches()) {
+                rejected.add(new RejectedSite(rawKey, "source_key 仅允许小写字母、数字、下划线或连字符，且须以字母或数字开头"));
+                continue;
+            }
+            if (!seenKeys.add(normKey)) {
+                rejected.add(new RejectedSite(rawKey, "导入清单中存在重复的 source_key（忽略大小写冲突）"));
+                continue;
+            }
+            if (siteNode == null || !siteNode.isObject()) {
+                rejected.add(new RejectedSite(rawKey, "站点条目必须是 JSON 对象"));
+                continue;
+            }
+            String name = siteNode.path("name").asText("").trim();
+            if (name.isBlank()) {
+                rejected.add(new RejectedSite(rawKey, "缺少必填字段 name"));
+                continue;
+            }
+            if (name.length() > MAX_NAME_LEN) {
+                name = name.substring(0, MAX_NAME_LEN);
+            }
+            String rawApi = siteNode.path("api").asText("").trim();
+            if (rawApi.isBlank()) {
+                rejected.add(new RejectedSite(rawKey, "缺少必填字段 api"));
+                continue;
+            }
+            String validatedApi;
+            try {
+                validatedApi = uriValidator.parseAndValidate(rawApi, "api").toString();
+            } catch (ApiException e) {
+                rejected.add(new RejectedSite(rawKey, e.getMessage()));
+                continue;
+            }
+            String rawDetail = siteNode.path("detail").asText("").trim();
+            String validatedDetail = "";
+            if (!rawDetail.isBlank()) {
+                try {
+                    validatedDetail = uriValidator.parseAndValidate(rawDetail, "detail").toString();
+                } catch (ApiException e) {
+                    rejected.add(new RejectedSite(rawKey, "detail 地址无效：" + e.getMessage()));
+                    continue;
+                }
+            }
+            boolean isAdult = siteNode.path("is_adult").asBoolean(false)
+                    || siteNode.path("adult").asBoolean(false);
+            int priority = Math.min(10000, index * 10);
+            valid.add(new ValidatedSite(normKey, name, validatedApi, validatedDetail, isAdult, priority));
+        }
+
+        if ("replace".equals(mode) && valid.isEmpty()) {
+            throw new ApiException(400, "IMPORT_ALL_REJECTED",
+                    "replace 模式下全部条目均未通过校验，已中止替换以保护现有片源。");
+        }
+
+        MoonTvImportResult result = tx.execute(status -> {
+            int imported = 0;
+            int updated = 0;
+            int skipped = 0;
+            Set<String> keepKeys = new LinkedHashSet<>();
+
+            try {
+                for (ValidatedSite site : valid) {
+                    keepKeys.add(site.sourceKey());
+                    var existingOpt = repository.findBySourceKey(site.sourceKey());
+                    if (existingOpt.isEmpty()) {
+                        repository.insert(site.sourceKey(), site.name(), site.apiUrl(), site.detailUrl(),
+                                site.isAdult(), true, site.priority());
+                        imported++;
+                    } else {
+                        CinemaSource existing = existingOpt.get();
+                        boolean apiChanged = !existing.apiUrl().equals(site.apiUrl());
+                        boolean unchanged = !apiChanged
+                                && existing.name().equals(site.name())
+                                && existing.detailUrl().equals(site.detailUrl())
+                                && existing.isAdult() == site.isAdult();
+                        if (unchanged) {
+                            skipped++;
+                        } else {
+                            repository.update(existing.id(), existing.sourceKey(), site.name(), site.apiUrl(),
+                                    site.detailUrl(), site.isAdult(), existing.enabled(), existing.priority(), apiChanged);
+                            updated++;
+                        }
+                    }
+                }
+                int deleted = "replace".equals(mode) ? repository.deleteBySourceKeysNotIn(keepKeys) : 0;
+                return new MoonTvImportResult(mode, imported, updated, skipped, deleted, List.copyOf(rejected));
+            } catch (DataIntegrityViolationException e) {
+                throw new ApiException(409, "SOURCE_CONFLICT", "导入片源时发生约束冲突，请检查配置内容。");
+            }
+        });
+
+        cache.invalidateAllMacCms();
+        return result;
+    }
+
+    public MoonTvExport exportMoonTv() {
+        Map<String, MoonTvSiteExport> sites = new LinkedHashMap<>();
+        for (CinemaSource s : repository.findAll()) {
+            sites.put(s.sourceKey(), new MoonTvSiteExport(s.apiUrl(), s.name(), s.detailUrl(), s.isAdult()));
+        }
+        return new MoonTvExport(7200, sites);
+    }
+
+    /** 单源实时测活（网络调用在数据库事务外执行，不占用连接池）。 */
+    public CinemaSource checkOne(UUID id) {
+        CinemaSource source = repository.findById(id)
+                .orElseThrow(() -> new ApiException(404, "SOURCE_NOT_FOUND", "片源不存在。"));
+        MacCmsClient.CheckResult result = macCmsClient.checkSource(source);
+        repository.updateHealth(
+                source.id(),
+                Instant.now(),
+                result.ok() ? "OK" : "FAILED",
+                result.latencyMs(),
+                result.ok() ? "" : result.error());
+        cache.invalidateAllMacCms();
+        return repository.findById(id).orElse(source);
+    }
+
+    /** 并发测活所有已启用片源，附带总超时预算与线程中断收尾。 */
+    public List<CinemaSource> checkAllEnabled() {
+        List<CinemaSource> targets = repository.findEnabled(true);
+        if (targets.isEmpty()) {
+            return List.of();
+        }
+        int concurrency = Math.max(1, maxConcurrency);
+        int batches = (targets.size() + concurrency - 1) / concurrency;
+        long totalBudgetMs = Math.max(15_000L, Math.min(45_000L, (long) batches * sourceTimeoutMs + 3_000L));
+        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(totalBudgetMs);
+
+        Semaphore permits = new Semaphore(concurrency);
+        List<Future<Void>> futures = new ArrayList<>(targets.size());
+        for (CinemaSource source : targets) {
+            futures.add(checkExecutor.submit(() -> {
+                long waitMs = Math.max(0L, TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()));
+                if (waitMs == 0L || !permits.tryAcquire(waitMs, TimeUnit.MILLISECONDS)) {
+                    repository.updateHealth(source.id(), Instant.now(), "FAILED", sourceTimeoutMs, "批量测活排队超时");
+                    return null;
+                }
+                try {
+                    MacCmsClient.CheckResult result = macCmsClient.checkSource(source);
+                    repository.updateHealth(
+                            source.id(),
+                            Instant.now(),
+                            result.ok() ? "OK" : "FAILED",
+                            result.latencyMs(),
+                            result.ok() ? "" : result.error());
+                } finally {
+                    permits.release();
+                }
+                return null;
+            }));
+        }
+
+        for (int i = 0; i < targets.size(); i++) {
+            Future<Void> future = futures.get(i);
+            CinemaSource source = targets.get(i);
+            long remainMs = Math.max(0L, TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()));
+            try {
+                future.get(remainMs, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException e) {
+                future.cancel(true);
+                repository.updateHealth(source.id(), Instant.now(), "FAILED", sourceTimeoutMs, "批量测活超出总预算");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                future.cancel(true);
+            } catch (Exception ignored) {
+                // 单源错误已在任务内回写
+            }
+        }
+        cache.invalidateAllMacCms();
+        return repository.findAll();
+    }
+
+    private String normalizeSourceKey(String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw new ApiException(400, "INVALID_SOURCE_KEY", "sourceKey 不能为空。");
+        }
+        String key = raw.trim().toLowerCase(Locale.ROOT);
+        if (!SOURCE_KEY_PATTERN.matcher(key).matches()) {
+            throw new ApiException(400, "INVALID_SOURCE_KEY",
+                    "sourceKey 仅允许小写字母、数字、下划线与连字符，且须以字母或数字开头（最多 64 字符）。");
+        }
+        return key;
+    }
+
+    private String normalizeName(String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw new ApiException(400, "INVALID_SOURCE_NAME", "片源名称不能为空。");
+        }
+        String trimmed = raw.trim();
+        if (trimmed.length() > MAX_NAME_LEN) {
+            throw new ApiException(400, "INVALID_SOURCE_NAME", "片源名称最多 120 字符。");
+        }
+        return trimmed;
+    }
+
+    private String validateOptionalDetailUrl(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        return uriValidator.parseAndValidate(raw, "detailUrl").toString();
+    }
+
+    private int validatePriority(Integer priority) {
+        int value = priority == null ? 100 : priority;
+        if (value < 0 || value > 10000) {
+            throw new ApiException(400, "INVALID_PRIORITY", "优先级必须在 0..10000 之间。");
+        }
+        return value;
+    }
+
+    @PreDestroy
+    void shutdown() {
+        checkExecutor.shutdownNow();
+    }
+}

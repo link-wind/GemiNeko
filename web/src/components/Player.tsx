@@ -217,19 +217,24 @@ export default function Player({
     let hls: Hls | null = null
     let triedCors = false
     let loaded = false
-    const onCorsFallback = () => {
-      if (!triedCors || loaded) return
-      triedCors = false
-      v.removeAttribute('crossorigin')
-      v.src = src
-      v.load()
+    const onNativeError = () => {
+      if (cancelled) return
+      if (triedCors && !loaded) {
+        triedCors = false
+        v.removeAttribute('crossorigin')
+        v.src = src
+        v.load()
+        return
+      }
+      onFatal?.()
     }
     const loadNative = () => {
       // 优先以 anonymous CORS 加载直链 MP4/原生 HLS 以支持 WebGPU/WebGL 超清；
-      // 若上游未返回 CORS 头导致加载报错，自动去掉 crossOrigin 无感回退原画播放。
+      // 若上游未返回 CORS 头导致加载报错，自动去掉 crossOrigin 无感回退原画播放；
+      // 回退后仍失败则通知上层 onFatal 以便触发换源兜底。
       triedCors = true
       v.crossOrigin = 'anonymous'
-      v.addEventListener('error', onCorsFallback)
+      v.addEventListener('error', onNativeError)
       v.src = src
     }
     if (kind === 'hls') {
@@ -266,7 +271,7 @@ export default function Player({
     return () => {
       cancelled = true
       v.removeEventListener('loadeddata', tryPlay)
-      v.removeEventListener('error', onCorsFallback)
+      v.removeEventListener('error', onNativeError)
       hls?.destroy()
       hlsRef.current = null
       v.removeAttribute('crossorigin')

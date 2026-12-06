@@ -35,9 +35,12 @@ const ExternalWatch = lazy(() => import('./pages/ExternalWatch'))
 const BrowseWatch = lazy(() => import('./pages/BrowseWatch'))
 const TopRanking = lazy(() => import('./pages/TopRanking'))
 const About = lazy(() => import('./pages/About'))
+const Cinema = lazy(() => import('./pages/Cinema'))
+const CinemaPlay = lazy(() => import('./pages/CinemaPlay'))
 
 const NAV_ENTRIES = [
   { to: '/', label: '番剧' },
+  { to: '/cinema', label: '影视' },
   { to: '/manga', label: '漫画' },
   { to: '/index', label: '索引' },
   { to: '/schedule', label: '时刻表' },
@@ -46,6 +49,7 @@ const NAV_ENTRIES = [
 const PAGE_TITLES: Array<[RegExp, string]> = [
   [/^\/$/, BRAND_SEO_TITLE],
   [/^\/login$/, pageTitle('登录')],
+  [/^\/cinema$/, pageTitle('电影、热剧与多源聚合影视专区')],
   [/^\/manga$/, pageTitle('高分漫画精选与日漫国漫韩漫目录')],
   [/^\/index$/, pageTitle('高分日漫、国漫、韩漫番剧索引与评分排行')],
   [/^\/anime$/, pageTitle('高分日漫、国漫、韩漫番剧索引与评分排行')],
@@ -57,7 +61,7 @@ const PAGE_TITLES: Array<[RegExp, string]> = [
 ]
 
 /** 这些动态详情/播放/阅读/榜单路由由页面组件自行设置作品名称标题，App 不再在父级 effect 覆盖。 */
-const SELF_TITLED_ROUTES = /^\/(catalog|browse|watch|works|manga\/|manga-ext|read\/|top\/)/
+const SELF_TITLED_ROUTES = /^\/(catalog|browse|watch|works|manga\/|manga-ext|read\/|top\/|cinema\/play)/
 
 function currentTheme(): 'dark' | 'light' {
   return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
@@ -243,6 +247,8 @@ export default function App() {
           <Route path="/login" element={me ? <Navigate to="/" /> : <LoginPage />} />
           {/* 公开内容：访客与登录用户都可访问（访客只看 PUBLIC+PUBLISHED） */}
           <Route path="/" element={<Home />} />
+          <Route path="/cinema" element={<Cinema />} />
+          <Route path="/cinema/play" element={<CinemaPlay />} />
           <Route path="/index" element={<CatalogIndex />} />
           <Route path="/anime" element={<LegacyAnimeRedirect />} />
           <Route path="/manga" element={<MangaIndex />} />

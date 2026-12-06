@@ -225,16 +225,17 @@ class ArchitectureRulesTest {
 
     @Test
     void externalSubpackagesMustFormStrictLayerDag() {
-        // 1. external 下全部生产类必须归位四个受控子包，禁止在根包或未登记子包堆积
+        // 1. external 下全部生产类必须归位五个受控子包，禁止在根包或未登记子包堆积
         classes()
                 .that().resideInAPackage("com.mangashelf.external..")
                 .should().resideInAnyPackage(
                         "com.mangashelf.external.provider..",
                         "com.mangashelf.external.anime..",
                         "com.mangashelf.external.manga..",
+                        "com.mangashelf.external.cinema..",
                         "com.mangashelf.external.discovery.."
                 )
-                .because("external 下全部生产类必须归位 provider / anime / manga / discovery 四子包（Wave 4-B）")
+                .because("external 下全部生产类必须归位 provider / anime / manga / cinema / discovery 五子包")
                 .check(imported);
 
         // 2. provider 作为最底层外部源防腐层，不得依赖任何上层子包
@@ -243,28 +244,41 @@ class ArchitectureRulesTest {
                 .should().dependOnClassesThat().resideInAnyPackage(
                         "com.mangashelf.external.anime..",
                         "com.mangashelf.external.manga..",
+                        "com.mangashelf.external.cinema..",
                         "com.mangashelf.external.discovery.."
                 )
-                .because("external.provider 必须保持底层无向上依赖（Wave 4-B）")
+                .because("external.provider 必须保持底层无向上依赖")
                 .check(imported);
 
-        // 3. anime 与 manga 为平级领域子包，互不耦合且不得反向依赖 discovery
+        // 3. anime、manga 与 cinema 为平级领域子包，互不耦合且不得反向依赖 discovery
         noClasses()
                 .that().resideInAPackage("com.mangashelf.external.anime..")
                 .should().dependOnClassesThat().resideInAnyPackage(
                         "com.mangashelf.external.manga..",
+                        "com.mangashelf.external.cinema..",
                         "com.mangashelf.external.discovery.."
                 )
-                .because("external.anime 仅可向下依赖 external.provider，禁止依赖 manga 或 discovery（Wave 4-B）")
+                .because("external.anime 仅可向下依赖 external.provider，禁止依赖 manga、cinema 或 discovery")
                 .check(imported);
 
         noClasses()
                 .that().resideInAPackage("com.mangashelf.external.manga..")
                 .should().dependOnClassesThat().resideInAnyPackage(
                         "com.mangashelf.external.anime..",
+                        "com.mangashelf.external.cinema..",
                         "com.mangashelf.external.discovery.."
                 )
-                .because("external.manga 仅可向下依赖 external.provider，禁止依赖 anime 或 discovery（Wave 4-B）")
+                .because("external.manga 仅可向下依赖 external.provider，禁止依赖 anime、cinema 或 discovery")
+                .check(imported);
+
+        noClasses()
+                .that().resideInAPackage("com.mangashelf.external.cinema..")
+                .should().dependOnClassesThat().resideInAnyPackage(
+                        "com.mangashelf.external.anime..",
+                        "com.mangashelf.external.manga..",
+                        "com.mangashelf.external.discovery.."
+                )
+                .because("external.cinema 仅可向下依赖 external.provider，禁止依赖 anime、manga 或 discovery")
                 .check(imported);
     }
 

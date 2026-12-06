@@ -3,9 +3,10 @@ import {
   Server, ShieldCheck, Sliders, Sparkles, Sun, Trash2,
 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api, ApiError } from '../api'
 import { useAuth } from '../auth'
+import CinemaSourceAdmin from '../components/CinemaSourceAdmin'
 import { useToast } from '../components/Toast'
 import EmptyState from '../components/ui/EmptyState'
 import SegmentedTabs from '../components/ui/SegmentedTabs'
@@ -24,7 +25,23 @@ type SettingsTab = 'preferences' | 'admin'
 export default function Settings() {
   const { me } = useAuth()
   const isAdmin = me?.role?.toUpperCase() === 'ADMIN'
-  const [section, setSection] = useState<SettingsTab>('preferences')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const tabParam = searchParams.get('tab')
+  const [section, setSection] = useState<SettingsTab>(() => (isAdmin && tabParam === 'admin' ? 'admin' : 'preferences'))
+
+  useEffect(() => {
+    setSection(isAdmin && tabParam === 'admin' ? 'admin' : 'preferences')
+  }, [isAdmin, tabParam])
+
+  function chooseSection(next: SettingsTab) {
+    setSection(next)
+    setSearchParams(prev => {
+      const p = new URLSearchParams(prev)
+      if (next === 'admin') p.set('tab', 'admin')
+      else p.delete('tab')
+      return p
+    }, { replace: true })
+  }
 
   return (
     <main className="watch-page">
@@ -48,7 +65,7 @@ export default function Settings() {
             <button
               type="button"
               className={'set-nav-item' + (section === 'preferences' ? ' is-active' : '')}
-              onClick={() => setSection('preferences')}
+              onClick={() => chooseSection('preferences')}
             >
               <Sliders size={16} />
               <span>外观与偏好</span>
@@ -56,7 +73,7 @@ export default function Settings() {
             <button
               type="button"
               className={'set-nav-item' + (section === 'admin' ? ' is-active' : '')}
-              onClick={() => setSection('admin')}
+              onClick={() => chooseSection('admin')}
             >
               <ShieldCheck size={16} />
               <span>站点管理中心</span>
@@ -277,6 +294,7 @@ function ExternalSourceAdmin() {
 
   return (
     <div className="set-stack">
+      <CinemaSourceAdmin />
       <BangumiSyncCard />
       <RankingMaintenanceCard />
 

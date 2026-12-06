@@ -48,7 +48,7 @@
 
 ---
 
-## 四、后端架构治理、追更通知与可观测性（2026-12-02 – 2026-12-06）
+## 四、后端架构治理、追更通知、可观测性与影视专区（2026-12-02 – 2026-12-06）
 
 | 波次 | 范围 | 状态与验证记录 |
 | --- | --- | --- |
@@ -58,11 +58,12 @@
 | **Wave 4（HTTP 收口、模块拆解与文档对齐）** | 统一 `ExternalHttpClients` 工厂、全 Java HTTP 外源 `live`/`sync:*` 隔离熔断、独立 `seo` 模块、`external` 四子包严格 DAG、37 端点拆分与 ArchUnit 10/10、系统架构图与演进文档刷新 | ✅ 2026-12-03–04 · [unify-external-http-clients-and-resilience.md](validation/unify-external-http-clients-and-resilience.md) · [decompose-external-modules-and-seo.md](validation/decompose-external-modules-and-seo.md) · [align-architecture-diagrams-and-docs.md](validation/align-architecture-diagrams-and-docs.md) |
 | **P0：Web 站内追更通知中心** | 桌面液态玻璃铃铛浮层、移动端角标、个人空间通知中心（全部/仅未读、自动补拉、失权 404 清理）与跨标签页账号切换会话隔离 | ✅ 2026-12-04 · [expose-catchup-notifications-in-web.md](validation/expose-catchup-notifications-in-web.md) |
 | **P1-1：可观测看板与告警升级** | 5 组有界直方图分桶、`ExternalHttpClients` 活跃指标、`JobMetrics` 异步快照防连接池耗尽阻塞抓取、12 面板 Grafana 自动配置与 6 条低噪 Prometheus 告警 | ✅ 2026-12-06 · [upgrade-observability-dashboard-for-wave4.md](validation/upgrade-observability-dashboard-for-wave4.md) |
+| **影视专区 Phase 1（电影 / 剧集）** | 三通道互补发现（MacCMS 片源最新 + 豆瓣热榜 + 可选 TMDB 片库）、白名单海报代理、兼容 MoonTV `config.json` 批量导入/导出与测活（V43）、多源并发搜索与复用播放器（`/cinema`、`/cinema/play`） | ✅ 2026-12-06 · [add-cinema-section-phase1.md](validation/add-cinema-section-phase1.md) |
 
 ---
 
 ## 五、后续规划（计划中，尚未实施）
 
-- **影视专区（电影 + 电视剧）**：采用「豆瓣热榜（+ 可选 TMDB）权威发现 + 兼容 MoonTV `config.json` 批量导入 MacCMS V10 多源并发聚合与测活 + 播放器 `.m3u8` 切片去广告」分阶段落地。
+- **影视专区 Phase 2**：`.m3u8` 广告切片清洗代理、服务端影视收藏与个人空间历史整合、可选 Base58 远端片源订阅拉取。
 - **浏览器漫画源运行态边界收口**：为 Playwright 浏览器漫画源补齐独立熔断/并发限制与 API 节点开关隔离，收口第三方站点登录态传递差异（见 [distributed-evolution.md](distributed-evolution.md) 第 11.2 节）。
 - **远期跨机与高可用演进**：两机/三机真实跨机部署、PostgreSQL/Redis/RabbitMQ 高可用、外部页图迁入共享 S3 与前端 SSE 推送（按需推进）。

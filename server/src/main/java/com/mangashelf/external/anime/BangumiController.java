@@ -1,6 +1,7 @@
 package com.mangashelf.external.anime;
 
 import com.mangashelf.config.ApiException;
+import com.mangashelf.external.provider.CoverResponseSupport;
 import com.mangashelf.identity.AuthUser;
 import com.mangashelf.identity.CurrentUser;
 import com.mangashelf.identity.OptionalAuthUser;

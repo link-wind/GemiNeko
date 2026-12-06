@@ -1,4 +1,4 @@
-package com.mangashelf.external.anime;
+package com.mangashelf.external.provider;
 
 import org.springframework.http.ResponseEntity;
 
@@ -6,12 +6,12 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 
-/** 外部封面与横幅代理的共用 ETag / 304 响应辅助。 */
-final class CoverResponseSupport {
+/** 外部封面与海报代理的共用 ETag / 304 响应辅助（供 anime 与 cinema 复用）。 */
+public final class CoverResponseSupport {
 
     private CoverResponseSupport() {}
 
-    static ResponseEntity<byte[]> serveCover(byte[] bytes, String contentType, String ifNoneMatch) {
+    public static ResponseEntity<byte[]> serveCover(byte[] bytes, String contentType, String ifNoneMatch) {
         String etag = computeEtag(bytes);
         if (etagMatches(ifNoneMatch, etag)) {
             return ResponseEntity.status(304)

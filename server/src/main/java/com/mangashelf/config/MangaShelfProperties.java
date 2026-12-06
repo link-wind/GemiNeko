@@ -1,6 +1,7 @@
 package com.mangashelf.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
 import java.util.UUID;
 
@@ -15,7 +16,60 @@ public record MangaShelfProperties(
         Processing processing,
         Embedding embedding,
         Bangumi bangumi,
-        Redis redis) {
+        Redis redis,
+        Cinema cinema) {
+
+    @ConstructorBinding
+    public MangaShelfProperties {
+    }
+
+    /** 兼容既有 9 参测试构造器。 */
+    public MangaShelfProperties(
+            UUID demoOwnerId,
+            String platformId,
+            String adminPassword,
+            Storage storage,
+            Jobs jobs,
+            Processing processing,
+            Embedding embedding,
+            Bangumi bangumi,
+            Redis redis) {
+        this(demoOwnerId, platformId, adminPassword, storage, jobs, processing, embedding, bangumi, redis, null);
+    }
+
+    /** 影视专区 Phase 1 配置：豆瓣/TMDB 可选代理与密钥、MacCMS 并发与超时预算。 */
+    public record Cinema(
+            String doubanProxy,
+            String tmdbApiKey,
+            String tmdbProxy,
+            int sourceTimeoutMs,
+            int searchTimeoutMs,
+            int maxConcurrency) {
+
+        public static Cinema defaults() {
+            return new Cinema("", "", "", 4000, 6000, 8);
+        }
+
+        public int effectiveSourceTimeoutMs() {
+            return sourceTimeoutMs > 0 ? sourceTimeoutMs : 4000;
+        }
+
+        public int effectiveSearchTimeoutMs() {
+            return searchTimeoutMs > 0 ? searchTimeoutMs : 6000;
+        }
+
+        public int effectiveMaxConcurrency() {
+            return maxConcurrency > 0 ? Math.min(maxConcurrency, 32) : 8;
+        }
+
+        public boolean hasTmdbApiKey() {
+            return tmdbApiKey != null && !tmdbApiKey.isBlank();
+        }
+    }
+
+    public Cinema effectiveCinema() {
+        return cinema != null ? cinema : Cinema.defaults();
+    }
 
     /** Bangumi 元数据源（M9）：api.bgm.tv 官方接口；proxy 供网络受限环境选配。 */
     public record Bangumi(boolean enabled, String proxy) {
