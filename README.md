@@ -172,14 +172,14 @@ export JAVA_HOME="/opt/homebrew/opt/openjdk@25/libexec/openjdk.jdk/Contents/Home
 
 ```bash
 cd server && ./mvnw -B test -Dtest='*Test'                     # 后端非容器单测（含 ArchUnit 10/10 与 37 路由契约）
-cd server && ./mvnw -B test                                    # 全量 218 项（含 PostgreSQL 18 / RabbitMQ 4 故障注入、事件、通知与检索 IT）
+cd server && ./mvnw -B test                                    # 全量 221 项（含 PostgreSQL 18 / RabbitMQ 4 故障注入、事件、通知、可观测契约与检索 IT）
 python3 -m unittest discover -s processing/tests -v            # Python 固定任务协议与快解单测
 npm --prefix web run build                                     # 前端类型检查与按需分包构建
 openspec validate --all --strict --no-interactive              # OpenSpec 全库严格校验
 python3 scripts/bench/run_load_bench.py --base http://127.0.0.1:8080 --vus 24 --duration 12
 # 或使用 k6：k6 run -e BASE_URL=http://127.0.0.1:8080 scripts/bench/k6-workload.js
 # 媒体交付实测（合规自生成素材）：processing/.venv/bin/python scripts/bench/run_media_bench.py --mode prepare --fixture /tmp/fx.json
-# 可选可观测看板：docker compose --profile full,obs up -d prometheus grafana
+# 可选可观测看板：docker compose --profile full --profile obs up -d prometheus grafana
 ```
 
 详细实测报告与错例/执行计划分析见：

@@ -1,0 +1,74 @@
+groups:
+  - name: mangashelf
+    rules:
+      - alert: MangaShelfProviderCircuitOpen
+        # 默认单次熔断仅持续 30 秒。除 5 分钟子查询窗口内 OPEN 占比超过一半外，
+        # 同时要求原始 5 分钟区间内至少有 30 个真实样本（防缺样时子查询重复沿用旧值）且当前序列未 stale。
+        expr: >-
+          avg_over_time((mangashelf_provider_circuit_state == bool 1)[5m:5s]) > 0.5
+          and count_over_time(mangashelf_provider_circuit_state[5m]) >= 30
+          and on (instance, provider) (mangashelf_provider_circuit_state >= 0)
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "外部源 {{ $labels.provider }} 在 {{ $labels.instance }} 反复熔断"
+          description: "目标在线且近 5 分钟有足够原始采样，处于 OPEN 的比例持续超过一半。"
+      - alert: MangaShelfOutboxBacklog
+        expr: >-
+          max(mangashelf_outbox_pending) > 0
+          and max(mangashelf_outbox_oldest_pending_seconds) > 120
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Outbox 待派发事件持续积压"
+          description: "最早的待派发事件已等待超过 2 分钟，且状态持续了 5 分钟。"
+      - alert: MangaShelfHikariPendingConnections
+        expr: hikaricp_connections_pending{pool=~"mangashelf-(api|worker)"} > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} 的 {{ $labels.pool }} 连接池持续有请求等待"
+          description: "连接池等待队列连续 2 分钟非空。"
+      - alert: MangaShelfCacheBroadcastErrors
+        # 按实际观测增量计算（不经 increase() 外推）：窗口起点存在时取差值，新序列取相对窗口最小值的增量，重启归零时取当前值。
+        expr: >-
+          sum by (instance, direction) (
+            ((mangashelf_hotspot_cache_broadcast_total{result=~"error|dropped|invalid|nack"} - (mangashelf_hotspot_cache_broadcast_total{result=~"error|dropped|invalid|nack"} offset 5m)) >= 0)
+            or ((mangashelf_hotspot_cache_broadcast_total{result=~"error|dropped|invalid|nack"} unless (mangashelf_hotspot_cache_broadcast_total{result=~"error|dropped|invalid|nack"} offset 5m)) - min_over_time(mangashelf_hotspot_cache_broadcast_total{result=~"error|dropped|invalid|nack"}[5m]))
+            or (mangashelf_hotspot_cache_broadcast_total{result=~"error|dropped|invalid|nack"} and ((mangashelf_hotspot_cache_broadcast_total{result=~"error|dropped|invalid|nack"} offset 5m) > mangashelf_hotspot_cache_broadcast_total{result=~"error|dropped|invalid|nack"}))
+          ) > 5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} 的缓存失效广播反复失败"
+          description: "{{ $labels.direction }} 方向近 5 分钟实际观测失败超过 5 次（≥6 次），且持续了 2 分钟。"
+      - alert: MangaShelfRedisFailures
+        expr: >-
+          (
+            ((mangashelf_redis_failures_total - (mangashelf_redis_failures_total offset 5m)) >= 0)
+            or ((mangashelf_redis_failures_total unless (mangashelf_redis_failures_total offset 5m)) - min_over_time(mangashelf_redis_failures_total[5m]))
+            or (mangashelf_redis_failures_total and ((mangashelf_redis_failures_total offset 5m) > mangashelf_redis_failures_total))
+          ) > 10
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} 的 Redis 操作反复降级"
+          description: "近 5 分钟实际观测失败超过 10 次（≥11 次），且持续了 2 分钟。"
+      - alert: MangaShelfJobDlqRouted
+        expr: >-
+          sum(
+            ((mangashelf_jobs_dlq_routed_total{job="mangashelf-worker"} - (mangashelf_jobs_dlq_routed_total{job="mangashelf-worker"} offset 10m)) >= 0)
+            or ((mangashelf_jobs_dlq_routed_total{job="mangashelf-worker"} unless (mangashelf_jobs_dlq_routed_total{job="mangashelf-worker"} offset 10m)) - min_over_time(mangashelf_jobs_dlq_routed_total{job="mangashelf-worker"}[10m]))
+            or (mangashelf_jobs_dlq_routed_total{job="mangashelf-worker"} and ((mangashelf_jobs_dlq_routed_total{job="mangashelf-worker"} offset 10m) > mangashelf_jobs_dlq_routed_total{job="mangashelf-worker"}))
+          ) > 3
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "异步任务反复进入死信队列"
+          description: "近 10 分钟实际观测进入死信队列的任务超过 3 次（≥4 次）。此规则依赖 job=\"mangashelf-worker\" 指标抓取。"

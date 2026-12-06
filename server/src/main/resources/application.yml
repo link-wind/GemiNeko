@@ -45,6 +45,26 @@ server:
   port: ${MANGASHELF_PORT:8080}
 
 management:
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+        mangashelf.provider.call.duration: true
+        mangashelf.search.duration: true
+        mangashelf.outbox.confirm.duration: true
+        mangashelf.jobs.duration: true
+      minimum-expected-value:
+        http.server.requests: 5ms
+        mangashelf.provider.call.duration: 5ms
+        mangashelf.search.duration: 5ms
+        mangashelf.outbox.confirm.duration: 5ms
+        mangashelf.jobs.duration: 5ms
+      maximum-expected-value:
+        http.server.requests: 30s
+        mangashelf.provider.call.duration: 30s
+        mangashelf.search.duration: 30s
+        mangashelf.outbox.confirm.duration: 30s
+        mangashelf.jobs.duration: 10m
   endpoints:
     web:
       exposure:

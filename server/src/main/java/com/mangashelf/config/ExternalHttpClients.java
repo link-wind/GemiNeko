@@ -1,8 +1,11 @@
 package com.mangashelf.config;
 
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -77,9 +80,22 @@ public class ExternalHttpClients implements AutoCloseable {
     private final boolean dockerEnvironment;
     private boolean closed = false;
 
-    @Autowired
     public ExternalHttpClients() {
         this(Files.exists(DOCKER_ENV_MARKER));
+    }
+
+    @Autowired
+    public ExternalHttpClients(ObjectProvider<MeterRegistry> registry) {
+        this(registry.getIfAvailable());
+    }
+
+    ExternalHttpClients(MeterRegistry registry) {
+        this();
+        if (registry != null) {
+            Gauge.builder("mangashelf.http.clients.active", this, ExternalHttpClients::activeClientCount)
+                    .description("Current number of shared external HTTP clients")
+                    .register(registry);
+        }
     }
 
     ExternalHttpClients(boolean dockerEnvironment) {
