@@ -2,38 +2,48 @@ package com.mangashelf.external.cinema;
 
 import com.mangashelf.config.ApiException;
 import com.mangashelf.config.MangaShelfProperties;
+import com.mangashelf.config.ProviderResilienceGuard;
 import com.mangashelf.config.ProviderUnavailableException;
 import jakarta.annotation.PreDestroy;
 import org.springframework.stereotype.Service;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.io.IOException;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.Semaphore;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
  * 影视专区公开聚合服务：
- * - 通过 {@link ExecutorService#submit(java.util.concurrent.Callable)} 获取可真正中断虚拟线程的 {@link Future}；
+ * - 通过 {@link ExecutorCompletionService} 按完成顺序消费结果，使用 {@link Future#cancel} 中断在途请求；
  * - 缓存写入全部校验 {@link CinemaCache#currentGeneration()}，彻底防止变更后陈旧在途任务回填；
- * - 搜索仅在全部参与片源成功时写入 5 分钟缓存，避免局部超时/故障污染缓存。
+ * - 单源成功即缓存，整次响应仅在全部参与片源成功时缓存。
  */
 @Service
 public class CinemaAggregationService {
 
     private static final int MAX_QUERY_LEN = 100;
     private static final int MAX_VOD_ID_LEN = 64;
+    private static final long MIN_DISPATCH_BUDGET_MS = 100L;
     private static final Pattern NON_WORD = Pattern.compile("[\\s\\p{Punct}·・：:，,。！？!？（）()【】\\[\\]《》<>]+");
 
     public record Capabilities(
@@ -76,11 +86,13 @@ public class CinemaAggregationService {
             List<SourceStatus> sourceStatuses) {
     }
 
-    private record SingleSourceSearch(
-            CinemaSource source,
-            SourceStatus status,
-            List<MacCmsClient.VodSummary> items) {
+    private record SourceResult(SourceStatus status, List<SearchHit> items, int sourcePriority) {
     }
+
+    private static final Comparator<CinemaSource> SEARCH_ORDER = Comparator
+            .comparing((CinemaSource s) -> "FAILED".equals(s.lastStatus()))
+            .thenComparingInt(CinemaSource::priority)
+            .thenComparing(CinemaSource::lastLatencyMs, Comparator.nullsLast(Comparator.naturalOrder()));
 
     private final CinemaSourceRepository repository;
     private final MacCmsClient macCmsClient;
@@ -167,7 +179,7 @@ public class CinemaAggregationService {
         }
     }
 
-    public SearchResponse search(String rawQuery, String sourcesCsv, boolean includeAdult) {
+    private static String validateQuery(String rawQuery) {
         if (rawQuery == null || rawQuery.isBlank()) {
             throw new ApiException(400, "EMPTY_QUERY", "搜索关键词不能为空。");
         }
@@ -175,111 +187,221 @@ public class CinemaAggregationService {
         if (query.length() > MAX_QUERY_LEN) {
             throw new ApiException(400, "QUERY_TOO_LONG", "搜索关键词不能超过 100 字符。");
         }
+        return query;
+    }
 
-        long startGen = cache.currentGeneration();
-        List<CinemaSource> candidates = repository.findEnabled(includeAdult);
-        Set<String> filterKeys = parseSourceFilter(sourcesCsv);
-        List<CinemaSource> targets = filterKeys.isEmpty()
-                ? candidates
-                : candidates.stream().filter(s -> filterKeys.contains(s.sourceKey())).toList();
-
-        if (targets.isEmpty()) {
-            return new SearchResponse(query, 0, List.of(), List.of());
-        }
-
-        String cacheKey = query.toLowerCase(Locale.ROOT)
-                + "|" + includeAdult
-                + "|" + String.join(",", targets.stream().map(CinemaSource::sourceKey).toList());
+    public SearchResponse search(String rawQuery, String sourcesCsv, boolean includeAdult) {
+        SearchBatch batch = new SearchBatch(rawQuery, sourcesCsv, includeAdult);
+        String cacheKey = batch.query.toLowerCase(Locale.ROOT) + "|" + includeAdult
+                + "|" + String.join(",", batch.targets.stream().map(CinemaSource::sourceKey).toList());
         SearchResponse cached = cache.search.get(cacheKey);
         if (cached != null) {
             return cached;
         }
 
-        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(searchTimeoutMs);
-        Semaphore permits = new Semaphore(Math.max(1, maxConcurrency));
-        Duration perSourceTimeout = Duration.ofMillis(Math.min(sourceTimeoutMs, searchTimeoutMs));
-
-        List<Future<SingleSourceSearch>> futures = new ArrayList<>(targets.size());
-        for (CinemaSource source : targets) {
-            futures.add(executor.submit(
-                    () -> searchSingleSource(source, query, perSourceTimeout, deadlineNanos, permits)));
+        // 常规接口仍按原片源顺序返回状态，调度与完成顺序不影响同分条目的稳定排序。
+        Map<String, SourceResult> results = new HashMap<>();
+        batch.collect(result -> results.put(result.status().sourceKey(), result));
+        List<SourceStatus> statuses = new ArrayList<>();
+        List<SearchHit> hits = new ArrayList<>();
+        for (CinemaSource source : batch.targets) {
+            SourceResult result = results.get(source.sourceKey());
+            statuses.add(result.status());
+            hits.addAll(result.items());
         }
-
-        List<SourceStatus> statuses = new ArrayList<>(targets.size());
-        record RankedHit(SearchHit hit, int sourcePriority) {
-        }
-        List<RankedHit> rankedHits = new ArrayList<>();
-        String normalizedQuery = normalizeForMatch(query);
-        int okSources = 0;
-
-        for (int i = 0; i < targets.size(); i++) {
-            CinemaSource source = targets.get(i);
-            Future<SingleSourceSearch> future = futures.get(i);
-            long remainingMs = Math.max(0L, TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()));
-            SingleSourceSearch single;
-            try {
-                single = future.get(remainingMs, TimeUnit.MILLISECONDS);
-            } catch (TimeoutException e) {
-                future.cancel(true);
-                single = new SingleSourceSearch(
-                        source,
-                        new SourceStatus(source.sourceKey(), source.name(), "TIMEOUT", searchTimeoutMs, 0, "超出总搜索预算"),
-                        List.of());
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                future.cancel(true);
-                single = new SingleSourceSearch(
-                        source,
-                        new SourceStatus(source.sourceKey(), source.name(), "FAILED", 0, 0, "搜索被中断"),
-                        List.of());
-            } catch (ExecutionException e) {
-                Throwable cause = e.getCause() != null ? e.getCause() : e;
-                single = new SingleSourceSearch(
-                        source,
-                        new SourceStatus(source.sourceKey(), source.name(), "FAILED", 0, 0,
-                                MacCmsClient.safeErrorSummary(cause)),
-                        List.of());
-            }
-
-            statuses.add(single.status());
-            if ("OK".equals(single.status().status())) {
-                okSources++;
-            }
-            for (MacCmsClient.VodSummary item : single.items()) {
-                int score = computeMatchScore(normalizedQuery, item.title());
-                rankedHits.add(new RankedHit(
-                        new SearchHit(
-                                item.sourceKey(),
-                                item.sourceName(),
-                                item.vodId(),
-                                item.title(),
-                                item.cover(),
-                                item.remarks(),
-                                item.year(),
-                                item.area(),
-                                item.typeName(),
-                                item.updatedAt(),
-                                item.episodeCount(),
-                                item.hasM3u8(),
-                                single.status().latencyMs(),
-                                score),
-                        source.priority()));
-            }
-        }
-
-        rankedHits.sort(Comparator
-                .comparingInt((RankedHit r) -> r.hit().matchScore()).reversed()
-                .thenComparing(Comparator.comparing((RankedHit r) -> r.hit().hasM3u8()).reversed())
-                .thenComparingInt(RankedHit::sourcePriority)
-                .thenComparingInt(r -> r.hit().latencyMs()));
-
-        List<SearchHit> sortedItems = rankedHits.stream().map(RankedHit::hit).toList();
-        SearchResponse response = new SearchResponse(query, sortedItems.size(), sortedItems, List.copyOf(statuses));
-        // 仅在全部目标源正常响应时缓存，防止局部超时/熔断的退化结果污染 5 分钟缓存
-        if (okSources == targets.size()) {
-            cache.putIfCurrent(cache.search, cacheKey, response, CinemaCache.SEARCH_TTL_MS, startGen);
+        hits.sort(Comparator.comparingInt(SearchHit::matchScore).reversed()
+                .thenComparing(SearchHit::hasM3u8, Comparator.reverseOrder())
+                .thenComparingInt(hit -> results.get(hit.sourceKey()).sourcePriority())
+                .thenComparingInt(SearchHit::latencyMs));
+        SearchResponse response = new SearchResponse(batch.query, hits.size(), List.copyOf(hits), List.copyOf(statuses));
+        if (!statuses.isEmpty() && statuses.stream().allMatch(status -> "OK".equals(status.status()))) {
+            cache.putIfCurrent(cache.search, cacheKey, response, CinemaCache.SEARCH_TTL_MS, batch.startGen);
         }
         return response;
+    }
+
+    public SseEmitter searchStream(String rawQuery, String sourcesCsv, boolean includeAdult) {
+        SearchBatch batch = new SearchBatch(rawQuery, sourcesCsv, includeAdult);
+        SseEmitter emitter = new SseEmitter(searchTimeoutMs + 2000L);
+        Object sendLock = new Object();
+        class Stream {
+            int completed;
+            int hits;
+
+            void send(String name, Object data) {
+                synchronized (sendLock) {
+                    if (batch.closed.get()) return;
+                    try {
+                        emitter.send(SseEmitter.event().name(name).data(data));
+                    } catch (IOException | IllegalStateException e) {
+                        // 客户端断开写失败时立即释放上游任务并结束异步上下文，避免挂满超时窗口。
+                        batch.cancel();
+                        try {
+                            emitter.completeWithError(e);
+                        } catch (Exception ignored) {
+                            // 响应已被容器关闭时忽略二次完成异常
+                        }
+                    }
+                }
+            }
+
+            void run() {
+                int total = batch.targets.size();
+                try {
+                    send("start", Map.of("query", batch.query, "totalSources", total));
+                    batch.collect(result -> {
+                        send("source", result);
+                        completed++;
+                        hits += result.items().size();
+                    });
+                    synchronized (sendLock) {
+                        send("done", Map.of("query", batch.query, "totalSources", total,
+                                "completedSources", completed, "totalHits", hits));
+                        if (batch.closed.compareAndSet(false, true)) emitter.complete();
+                    }
+                } catch (RuntimeException e) {
+                    synchronized (sendLock) {
+                        if (batch.closed.compareAndSet(false, true)) emitter.completeWithError(e);
+                    }
+                } finally {
+                    batch.cancel();
+                }
+            }
+        }
+        FutureTask<Void> coordinator = new FutureTask<>(new Stream()::run, null);
+        Runnable disconnect = () -> {
+            batch.cancel();
+            coordinator.cancel(true);
+        };
+        emitter.onCompletion(disconnect);
+        emitter.onTimeout(disconnect);
+        emitter.onError(error -> disconnect.run());
+        executor.execute(coordinator);
+        return emitter;
+    }
+
+    /** 每次搜索只有一个协调线程，按完成顺序取结果。回调线程可直接取消正在回源的任务。 */
+    private final class SearchBatch {
+        final long startGen = cache.currentGeneration();
+        final String query;
+        final String normalizedQuery;
+        final List<CinemaSource> targets;
+        final AtomicBoolean closed = new AtomicBoolean();
+        final Map<Future<SourceResult>, CinemaSource> pending = new ConcurrentHashMap<>();
+        final long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(searchTimeoutMs);
+
+        SearchBatch(String rawQuery, String sourcesCsv, boolean includeAdult) {
+            query = validateQuery(rawQuery);
+            normalizedQuery = normalizeForMatch(query);
+            Set<String> keys = parseSourceFilter(sourcesCsv);
+            targets = repository.findEnabled(includeAdult).stream()
+                    .filter(s -> keys.isEmpty() || keys.contains(s.sourceKey())).toList();
+        }
+
+        void cancel() {
+            closed.set(true);
+            pending.keySet().forEach(future -> future.cancel(true));
+        }
+
+        void collect(Consumer<SourceResult> accept) {
+            List<CinemaSource> misses = new ArrayList<>();
+            for (CinemaSource source : targets.stream().sorted(SEARCH_ORDER).toList()) {
+                if (closed.get()) return;
+                var cached = cache.sourceSearch.get(key(source));
+                if (cached != null) accept.accept(success(source, cached));
+                else misses.add(source);
+            }
+
+            // 只提交空闲名额对应的任务，避免先提交的快源与排队慢源争抢信号量。
+            var completions = new ExecutorCompletionService<SourceResult>(executor);
+            int next = 0;
+            try {
+                while (!closed.get() && (next < misses.size() || !pending.isEmpty())) {
+                    while (next < misses.size() && pending.size() < maxConcurrency
+                            && !closed.get()
+                            && TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()) >= MIN_DISPATCH_BUDGET_MS) {
+                        CinemaSource source = misses.get(next++);
+                        Future<SourceResult> task = completions.submit(() -> fetch(source));
+                        pending.put(task, source);
+                        if (closed.get()) task.cancel(true);
+                    }
+                    if (closed.get()) return;
+                    Future<SourceResult> ready = completions.poll(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+                    if (ready == null) break;
+                    CinemaSource source = pending.remove(ready);
+                    if (closed.get()) return;
+                    try {
+                        accept.accept(ready.get());
+                    } catch (CancellationException e) {
+                        if (closed.get()) return;
+                        accept.accept(failure(source, "TIMEOUT", searchTimeoutMs, "请求超时取消"));
+                    } catch (ExecutionException e) {
+                        accept.accept(failure(source, "FAILED", 0, MacCmsClient.safeErrorSummary(e.getCause())));
+                    }
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                pending.keySet().forEach(task -> task.cancel(true));
+            }
+            // 先统一中断，再逐一发送超时状态，避免慢客户端阻塞取消。
+            if (closed.get()) return;
+            for (CinemaSource source : pending.values()) {
+                accept.accept(failure(source, "TIMEOUT", searchTimeoutMs, "超出总搜索预算"));
+            }
+            for (; next < misses.size(); next++) {
+                accept.accept(failure(misses.get(next), "TIMEOUT", searchTimeoutMs, "超出总搜索预算"));
+            }
+        }
+
+        private String key(CinemaSource source) {
+            return source.sourceKey() + "|" + query.toLowerCase(Locale.ROOT);
+        }
+
+        private SourceResult fetch(CinemaSource source) {
+            long start = System.nanoTime();
+            long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - start);
+            if (remaining < MIN_DISPATCH_BUDGET_MS || closed.get()) {
+                return failure(source, "TIMEOUT", 0, "超出总搜索预算");
+            }
+            try {
+                Duration timeout = Duration.ofMillis(Math.min(sourceTimeoutMs, remaining));
+                var items = macCmsClient.search(source, query, timeout);
+                if (closed.get() || System.nanoTime() >= deadline) {
+                    return failure(source, "TIMEOUT", elapsedMs(start), "请求超时取消");
+                }
+                var entry = new CinemaCache.SingleSourceCacheEntry(items, elapsedMs(start));
+                cache.putIfCurrent(cache.sourceSearch, key(source), entry, CinemaCache.SOURCE_SEARCH_TTL_MS, startGen);
+                return success(source, entry);
+            } catch (ProviderResilienceGuard.CallerBudgetExceededException e) {
+                return failure(source, "TIMEOUT", elapsedMs(start), "超出总搜索预算");
+            } catch (ProviderUnavailableException e) {
+                String status = "BULKHEAD_REJECTED".equalsIgnoreCase(e.getReason()) ? "BUSY" : "CIRCUIT_OPEN";
+                return failure(source, status, elapsedMs(start), MacCmsClient.safeErrorSummary(e));
+            } catch (HttpTimeoutException e) {
+                return failure(source, "TIMEOUT", elapsedMs(start), "上游响应超时");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return failure(source, "TIMEOUT", elapsedMs(start), "请求超时取消");
+            } catch (Exception e) {
+                return failure(source, "FAILED", elapsedMs(start), MacCmsClient.safeErrorSummary(e));
+            }
+        }
+
+        private SourceResult success(CinemaSource source, CinemaCache.SingleSourceCacheEntry entry) {
+            List<SearchHit> hits = entry.items().stream().map(item -> new SearchHit(
+                    item.sourceKey(), item.sourceName(), item.vodId(), item.title(), item.cover(),
+                    item.remarks(), item.year(), item.area(), item.typeName(), item.updatedAt(),
+                    item.episodeCount(), item.hasM3u8(), entry.latencyMs(), computeMatchScore(normalizedQuery, item.title())))
+                    .toList();
+            return new SourceResult(new SourceStatus(source.sourceKey(), source.name(), "OK",
+                    entry.latencyMs(), hits.size(), ""), hits, source.priority());
+        }
+
+        private SourceResult failure(CinemaSource source, String status, int latency, String message) {
+            return new SourceResult(new SourceStatus(source.sourceKey(), source.name(), status, latency, 0, message),
+                    List.of(), source.priority());
+        }
     }
 
     public MacCmsClient.VodDetail detail(String sourceKey, String vodId, boolean includeAdult) {
@@ -308,72 +430,6 @@ public class CinemaAggregationService {
         } catch (Exception e) {
             throw new ApiException(503, "SOURCE_FETCH_FAILED",
                     "读取片源详情失败：" + MacCmsClient.safeErrorSummary(e));
-        }
-    }
-
-    private SingleSourceSearch searchSingleSource(CinemaSource source,
-                                                  String query,
-                                                  Duration perSourceTimeout,
-                                                  long deadlineNanos,
-                                                  Semaphore permits) {
-        long startNanos = System.nanoTime();
-        long waitMs = Math.max(0L, TimeUnit.NANOSECONDS.toMillis(deadlineNanos - startNanos));
-        if (waitMs == 0L) {
-            return new SingleSourceSearch(
-                    source,
-                    new SourceStatus(source.sourceKey(), source.name(), "TIMEOUT", 0, 0, "超出总搜索预算"),
-                    List.of());
-        }
-        boolean acquired = false;
-        try {
-            acquired = permits.tryAcquire(waitMs, TimeUnit.MILLISECONDS);
-            if (!acquired) {
-                return new SingleSourceSearch(
-                        source,
-                        new SourceStatus(source.sourceKey(), source.name(), "TIMEOUT", elapsedMs(startNanos), 0, "并发排队超时"),
-                        List.of());
-            }
-            long remainMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
-            if (remainMs <= 50L) {
-                return new SingleSourceSearch(
-                        source,
-                        new SourceStatus(source.sourceKey(), source.name(), "TIMEOUT", elapsedMs(startNanos), 0, "超出总搜索预算"),
-                        List.of());
-            }
-            Duration effectiveTimeout = Duration.ofMillis(Math.min(perSourceTimeout.toMillis(), remainMs));
-            List<MacCmsClient.VodSummary> items = macCmsClient.search(source, query, effectiveTimeout);
-            return new SingleSourceSearch(
-                    source,
-                    new SourceStatus(source.sourceKey(), source.name(), "OK", elapsedMs(startNanos), items.size(), ""),
-                    items);
-        } catch (ProviderUnavailableException e) {
-            String status = "BULKHEAD_REJECTED".equalsIgnoreCase(e.getReason()) ? "BUSY" : "CIRCUIT_OPEN";
-            return new SingleSourceSearch(
-                    source,
-                    new SourceStatus(source.sourceKey(), source.name(), status, elapsedMs(startNanos), 0,
-                            MacCmsClient.safeErrorSummary(e)),
-                    List.of());
-        } catch (HttpTimeoutException e) {
-            return new SingleSourceSearch(
-                    source,
-                    new SourceStatus(source.sourceKey(), source.name(), "TIMEOUT", elapsedMs(startNanos), 0, "上游响应超时"),
-                    List.of());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return new SingleSourceSearch(
-                    source,
-                    new SourceStatus(source.sourceKey(), source.name(), "TIMEOUT", elapsedMs(startNanos), 0, "请求超时取消"),
-                    List.of());
-        } catch (Exception e) {
-            return new SingleSourceSearch(
-                    source,
-                    new SourceStatus(source.sourceKey(), source.name(), "FAILED", elapsedMs(startNanos), 0,
-                            MacCmsClient.safeErrorSummary(e)),
-                    List.of());
-        } finally {
-            if (acquired) {
-                permits.release();
-            }
         }
     }
 

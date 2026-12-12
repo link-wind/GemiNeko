@@ -26,7 +26,7 @@ import java.util.regex.Pattern;
 public class TmdbCinemaService {
 
     private static final long GENRES_TTL_MS = Duration.ofHours(24).toMillis();
-    private static final long DISCOVER_TTL_MS = Duration.ofMinutes(30).toMillis();
+    private static final long CONTENT_TTL_MS = Duration.ofMinutes(30).toMillis();
     private static final Set<String> ALLOWED_TYPES = Set.of("movie", "tv");
     private static final Set<String> ALLOWED_FEEDS = Set.of("trending", "now_playing", "on_the_air", "top_rated", "discover");
     private static final Set<String> ALLOWED_SORTS = Set.of("popularity", "rating", "date");
@@ -41,7 +41,16 @@ public class TmdbCinemaService {
             String year,
             String rate,
             String coverProxyUrl,
+            String backdropProxyUrl,
             List<Integer> genreIds) {
+    }
+
+    public record TmdbDetail(
+            long tmdbId, String type, String title, String originalTitle, String tagline, String overview,
+            String releaseDate, String year, String rate, int voteCount, int runtimeMinutes,
+            int seasonCount, int episodeCount, String status, List<String> countries,
+            List<TmdbCinemaClient.Genre> genres, List<String> directors, List<String> cast,
+            String coverProxyUrl, String backdropProxyUrl, List<TmdbItem> recommendations) {
     }
 
     public record TmdbDiscoverPage(
@@ -64,6 +73,7 @@ public class TmdbCinemaService {
     private final CinemaUriValidator uriValidator;
     private final BoundedTtlCache<List<TmdbCinemaClient.Genre>> genresCache = new BoundedTtlCache<>(8);
     private final BoundedTtlCache<TmdbDiscoverPage> discoverCache = new BoundedTtlCache<>(256);
+    private final BoundedTtlCache<TmdbDetail> detailCache = new BoundedTtlCache<>(256);
 
     public TmdbCinemaService(TmdbCinemaClient client,
                              CoverCacheService coverCache,
@@ -115,37 +125,74 @@ public class TmdbCinemaService {
             return cached;
         }
         TmdbCinemaClient.RawTmdbPage raw = client.fetchPage(type, feed, genreId, year, sort, page);
-        List<TmdbItem> items = raw.items().stream()
-                .map(r -> new TmdbItem(
-                        r.id(),
-                        r.title(),
-                        r.originalTitle(),
-                        r.overview(),
-                        r.releaseDate(),
-                        extractYear(r.releaseDate()),
-                        r.voteAverage() > 0 ? String.format(Locale.ROOT, "%.1f", r.voteAverage()) : "",
-                        toPosterProxyUrl(r.posterPath()),
-                        r.genreIds()))
-                .toList();
+        List<TmdbItem> items = raw.items().stream().map(TmdbCinemaService::toItem).toList();
         TmdbDiscoverPage result = new TmdbDiscoverPage(
                 type, feed, genreId, year, sort,
                 raw.page(), raw.totalPages(), raw.totalResults(), items);
         if (!items.isEmpty()) {
-            discoverCache.put(key, result, DISCOVER_TTL_MS);
+            discoverCache.put(key, result, CONTENT_TTL_MS);
         }
         return result;
     }
 
+    public TmdbDetail detail(String rawType, long tmdbId) {
+        if (rawType == null || rawType.isBlank()) {
+            throw new ApiException(400, "INVALID_TYPE", "type 仅支持 movie 或 tv。");
+        }
+        String type = normalizeType(rawType);
+        if (tmdbId <= 0) {
+            throw new ApiException(400, "INVALID_TMDB_ID", "tmdbId 必须为正整数。");
+        }
+        requireEnabled();
+        String key = type + "|" + tmdbId;
+        TmdbDetail cached = detailCache.get(key);
+        if (cached != null) return cached;
+
+        var raw = client.fetchDetail(type, tmdbId);
+        var result = new TmdbDetail(raw.id(), type, raw.title(), raw.originalTitle(), raw.tagline(), raw.overview(),
+                raw.releaseDate(), extractYear(raw.releaseDate()), rate(raw.voteAverage()), raw.voteCount(),
+                raw.runtimeMinutes(), raw.seasonCount(), raw.episodeCount(), raw.status(), raw.countries(),
+                raw.genres(), raw.directors(), raw.cast(), toPosterProxyUrl(raw.posterPath()),
+                toBackdropProxyUrl(raw.backdropPath()),
+                raw.recommendations().stream().map(TmdbCinemaService::toItem).toList());
+        detailCache.put(key, result, CONTENT_TTL_MS);
+        return result;
+    }
+
+    private static TmdbItem toItem(TmdbCinemaClient.RawTmdbItem item) {
+        return new TmdbItem(item.id(), item.title(), item.originalTitle(), item.overview(), item.releaseDate(),
+                extractYear(item.releaseDate()), rate(item.voteAverage()), toPosterProxyUrl(item.posterPath()),
+                toBackdropProxyUrl(item.backdropPath()), item.genreIds());
+    }
+
+    private static String rate(double average) {
+        return average > 0 ? String.format(Locale.ROOT, "%.1f", average) : "";
+    }
+
+    private static String toBackdropProxyUrl(String path) {
+        return toPosterProxyUrl(path, "&size=w1280");
+    }
+
     public CoverCacheService.CoverData fetchPoster(String rawPath) {
+        return fetchPoster(rawPath, null);
+    }
+
+    public CoverCacheService.CoverData fetchPoster(String rawPath, String rawSize) {
+        String safeSize = normalizeImageSize(rawSize);
         String safePath = validatePosterPath(rawPath);
-        URI uri = client.resolvePosterUri(safePath);
-        String cacheKey = sha256Hex(safePath);
+        URI uri = client.resolvePosterUri(safePath, safeSize);
+        String cacheKey = sha256Hex(safeSize + ":" + safePath);
         return coverCache.getOrFetch("tmdb", cacheKey, () -> {
             if (!client.hasProxy() && !uriValidator.isSafe(uri)) {
                 return null;
             }
             return client.downloadPoster(uri);
         });
+    }
+
+    private static String normalizeImageSize(String rawSize) {
+        String size = rawSize == null || rawSize.isBlank() ? "w500" : rawSize.trim().toLowerCase(Locale.ROOT);
+        return TmdbCinemaClient.requireImageSize(size);
     }
 
     String validatePosterPath(String rawPath) {
@@ -160,6 +207,10 @@ public class TmdbCinemaService {
     }
 
     static String toPosterProxyUrl(String posterPath) {
+        return toPosterProxyUrl(posterPath, "");
+    }
+
+    private static String toPosterProxyUrl(String posterPath, String sizeQuery) {
         if (posterPath == null || posterPath.isBlank()) {
             return "";
         }
@@ -167,7 +218,7 @@ public class TmdbCinemaService {
         if (trimmed.contains("..") || !POSTER_PATH_PATTERN.matcher(trimmed).matches()) {
             return "";
         }
-        return "/api/v1/cinema/tmdb-poster?path=" + URLEncoder.encode(trimmed, StandardCharsets.UTF_8);
+        return "/api/v1/cinema/tmdb-poster?path=" + URLEncoder.encode(trimmed, StandardCharsets.UTF_8) + sizeQuery;
     }
 
     private void requireEnabled() {

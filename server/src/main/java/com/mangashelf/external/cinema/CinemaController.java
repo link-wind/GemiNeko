@@ -2,17 +2,22 @@ package com.mangashelf.external.cinema;
 
 import com.mangashelf.external.provider.CoverCacheService;
 import com.mangashelf.external.provider.CoverResponseSupport;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.WebDataBinder;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.InitBinder;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.beans.PropertyEditorSupport;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -72,6 +77,18 @@ public class CinemaController {
         return aggregation.search(q, sources, includeAdult);
     }
 
+    @GetMapping(path = "/search/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter searchStream(@RequestParam(required = false) String q,
+                                   @RequestParam(required = false) String sources,
+                                   @RequestParam(defaultValue = "false") boolean includeAdult,
+                                   HttpServletResponse response) {
+        SseEmitter emitter = aggregation.searchStream(q, sources, includeAdult);
+        response.setContentType("text/event-stream;charset=UTF-8");
+        response.setHeader("Cache-Control", "no-cache");
+        response.setHeader("X-Accel-Buffering", "no");
+        return emitter;
+    }
+
     @GetMapping("/sources/{sourceKey}/items/{vodId}")
     public MacCmsClient.VodDetail detail(@PathVariable String sourceKey,
                                          @PathVariable String vodId,
@@ -121,11 +138,32 @@ public class CinemaController {
         return tmdb.discover(type, feed, genre, year, sort, page);
     }
 
+    // 只约束详情路径变量。非法格式和溢出交由服务层统一拒绝，避免绑定失败落入通用 500。
+    @InitBinder("tmdbId")
+    void bindTmdbId(WebDataBinder binder) {
+        binder.registerCustomEditor(long.class, new PropertyEditorSupport() {
+            @Override
+            public void setAsText(String text) {
+                try {
+                    setValue(text != null && text.matches("[0-9]+") ? Long.parseLong(text) : 0L);
+                } catch (NumberFormatException e) {
+                    setValue(0L);
+                }
+            }
+        });
+    }
+
+    @GetMapping("/tmdb/{type}/{tmdbId}")
+    public TmdbCinemaService.TmdbDetail tmdbDetail(@PathVariable String type, @PathVariable long tmdbId) {
+        return tmdb.detail(type, tmdbId);
+    }
+
     @GetMapping("/tmdb-poster")
     public ResponseEntity<byte[]> tmdbPoster(
             @RequestParam String path,
+            @RequestParam(required = false) String size,
             @RequestHeader(value = "If-None-Match", required = false) String ifNoneMatch) {
-        CoverCacheService.CoverData cover = tmdb.fetchPoster(path);
+        CoverCacheService.CoverData cover = tmdb.fetchPoster(path, size);
         if (cover == null) {
             return ResponseEntity.notFound().build();
         }

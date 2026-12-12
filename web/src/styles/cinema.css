@@ -1,118 +1,181 @@
-/* ── 影视专区 Phase 1（三通道发现 + 多源聚合播放 + 管理员片源中心）── */
+/* ── 影视推荐页、统一索引影视分支与影片详情 ── */
 
-.cinema-page {
-  width: 100%;
-  max-width: 1344px;
-  margin: 0 auto;
-  padding: 20px var(--page-gutter) 56px;
-}
-
-.cinema-hero {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 20px 22px;
-  margin-bottom: 18px;
-  border-radius: var(--radius-lg);
-  background: var(--glass-bg);
-  border: 1px solid var(--glass-border-subtle);
-  box-shadow: var(--glass-shadow), var(--glass-highlight);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-}
-
-.cinema-hero-head h1 {
-  margin: 0 0 4px;
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-
-.cinema-hero-head p {
-  margin: 0;
-  font-size: 13px;
-}
-
-.cinema-search-form {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 1 1 320px;
-  max-width: 520px;
-}
-
-.cinema-search-input-wrap {
-  position: relative;
-  flex: 1;
-  display: flex;
-  align-items: center;
-}
-
-.cinema-search-input-wrap svg {
-  position: absolute;
-  left: 12px;
-  color: var(--muted);
-  pointer-events: none;
-}
-
-.cinema-search-input-wrap input {
-  width: 100%;
-  height: 38px;
-  padding: 0 34px 0 36px;
-  border-radius: 999px;
+.cinema-select {
+  height: 32px;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--ink);
-  font-size: 14px;
-  outline: none;
-  transition: border-color .16s ease, box-shadow .16s ease;
-}
-
-.cinema-search-input-wrap input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
-}
-
-.cinema-search-clear {
-  position: absolute;
-  right: 8px;
-  width: 24px;
-  height: 24px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-
-.cinema-search-clear:hover {
-  color: var(--ink);
   background: var(--bg-soft);
+  color: var(--ink);
+  font-size: 12.5px;
+}
+.cinema-select:focus,
+.cinema-retry input:focus {
+  border-color: var(--cinema);
+  box-shadow: 0 0 0 3px var(--cinema-border);
 }
 
-.cinema-toolbar {
+.cinema-alert {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 14px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border));
+  background: color-mix(in srgb, var(--danger) 8%, var(--card));
+  color: var(--ink);
+  font-size: 13px;
 }
 
-.cinema-filter-bar {
+.cinema-simple-pager {
   display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px 16px;
-  margin-bottom: 18px;
-  border-radius: var(--radius);
-  background: var(--card);
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+.is-cinema .hero-content h1 a,
+.is-cinema .home-rank-row { color: inherit; text-decoration: none; }
+.is-cinema .hero-actions a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
+}
+
+/* 影视频道暖红语义强调（严格收敛，与番剧青 / 漫画粉平级） */
+.hb-cinema { background: var(--cinema); color: #fff; }
+
+.is-cinema .hero-play {
+  background: linear-gradient(135deg, #f04b56, var(--cinema));
+  color: #fff;
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--cinema) 42%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.34);
+}
+.is-cinema .hero-play:hover {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+}
+.is-cinema .hero-thumb.on { border-color: var(--cinema); }
+.is-cinema .section-head a:hover,
+.is-cinema .home-rank-foot-link,
+.is-cinema .home-rank-title:hover,
+.is-cinema .home-rank-row:hover .home-rank-title,
+.is-cinema .cinema-poster-card:hover .apc-caption h3 a,
+.is-cinema .cinema-poster-card:focus-within .apc-caption h3 a,
+.is-cinema .index-list-title:hover {
+  color: var(--cinema-text);
+}
+.is-cinema .rank-no.top { color: var(--cinema); }
+.is-cinema .cinema-poster-card:hover,
+.is-cinema .cinema-poster-card:focus-within {
+  border-color: color-mix(in srgb, var(--cinema) 42%, var(--border));
+}
+.is-cinema .apc-play {
+  background: var(--cinema);
+  color: #fff;
+}
+.is-cinema .apc-play:hover {
+  background: var(--cinema-hover);
+}
+.is-cinema .apc-genre {
+  background: var(--cinema-soft);
+  color: var(--cinema-text);
+}
+.is-cinema .explore-tag-pill:hover {
+  border-color: var(--cinema);
+  color: var(--cinema-text);
+  background: var(--cinema-soft);
+}
+.cinema-issues summary { padding: 12px 0; cursor: pointer; }
+.cinema-issues { line-height: 1.6; margin-bottom: 8px; }
+.cinema-alert button { background: var(--cinema); color: #fff; }
+.cinema-alert button:hover:not(:disabled) { background: var(--cinema-hover); }
+
+/* 复用番剧详情页的栅格与移动端断点，频道色仅作用于本页。 */
+.watch-page.is-cinema {
+  --accent: var(--cinema);
+  --accent-soft: var(--cinema-soft);
+  --accent-strong: var(--cinema-text);
+  --accent-btn: color-mix(in srgb, var(--cinema) 92%, #000);
+  --accent-btn-hover: color-mix(in srgb, var(--cinema-hover) 84%, #000);
+  --rose: var(--accent-btn);
+  --rose-soft: var(--cinema-soft);
+  --rose-text: var(--cinema-text);
+  --rose-border: var(--cinema-border);
+  overflow-wrap: anywhere;
+}
+.watch-page.is-cinema section[id] { scroll-margin-top: 126px; }
+.is-cinema .detail-cta-primary,
+.is-cinema .detail-ep-seg-btn.active,
+.is-cinema .dpc-top-right {
+  background: var(--accent-btn);
+  box-shadow: 0 5px 16px var(--cinema-border);
+}
+.is-cinema .detail-cta-primary:hover { background: var(--accent-btn-hover); filter: none; }
+.is-cinema .detail-cta-fav:not(.active):hover,
+.is-cinema .detail-cta-circle:not(.active):hover,
+.is-cinema .detail-ep-seg-btn:not(.active):hover,
+.is-cinema .cinema-chip:hover:not(:disabled) {
+  color: var(--cinema-text);
+  background: var(--cinema-soft);
+  border-color: var(--cinema-border);
+}
+.is-cinema .detail-action-dot, .is-cinema .detail-sec-bar { background: var(--cinema); }
+.is-cinema .detail-footprint-link { color: var(--cinema-text); }
+.is-cinema .detail-anchor-bar .active-anchor,
+.is-cinema .episode-cell.active { background: var(--accent-btn); color: #fff; }
+.is-cinema .detail-ep-card:hover {
+  border-color: var(--cinema);
+  background: color-mix(in srgb, var(--cinema-soft) 72%, var(--card));
+  box-shadow: 0 8px 22px color-mix(in srgb, var(--cinema) 14%, transparent);
+}
+.is-cinema .detail-ep-card.is-watched {
+  border-color: color-mix(in srgb, var(--cinema) 55%, var(--border));
+  background: color-mix(in srgb, var(--cinema-soft) 58%, var(--card));
+}
+.is-cinema .detail-ep-card:hover .detail-ep-badge,
+.is-cinema .detail-ep-card.is-watched .detail-ep-badge {
+  background: var(--cinema);
+  border-color: transparent;
+  color: #fff;
+}
+.is-cinema .detail-ep-card:hover .detail-ep-title,
+.is-cinema .detail-ep-card:hover .detail-ep-go {
+  color: var(--cinema-text);
+}
+.is-cinema .detail-ep-tag.is-watched {
+  background: var(--cinema-soft);
+  color: var(--cinema-text);
+}
+.is-cinema .detail-ep-seg { flex-wrap: wrap; border-radius: 18px; }
+.cinema-credit { margin: 14px 0 0; color: var(--ink-2); font-size: 13px; line-height: 1.8; }
+.cinema-source-select { height: 34px; max-width: min(320px, 100%); font-weight: 500; }
+.cinema-recheck-btn.is-open {
+  background: var(--cinema-soft);
+  border-color: var(--cinema-border);
+  color: var(--cinema-text);
+}
+.cinema-recheck-bar {
+  margin: -4px 0 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-soft);
   border: 1px solid var(--border);
+}
+.cinema-retry { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cinema-retry input { min-width: 0; max-width: 300px; flex: 1 1 160px; height: 32px; padding: 0 10px; font-size: 13px; }
+.cinema-approx-hint { margin: -4px 0 12px; font-size: 12.5px; }
+@media (max-width: 520px) {
+  .watch-page.is-cinema section[id] { scroll-margin-top: 156px; }
+  .is-cinema .detail-anchor-bar { border-radius: 18px; }
+  .is-cinema .detail-kpi-val { font-size: 15px; white-space: normal; }
 }
 
 .cinema-filter-row {
@@ -120,13 +183,6 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-}
-
-.cinema-filter-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
-  min-width: 44px;
 }
 
 .cinema-chip {
@@ -155,249 +211,24 @@
   font-weight: 600;
 }
 
-.cinema-chip-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--muted);
+/* ── 播放页（复用番剧播放页 .watch-page-v2 8:4 布局与暖红频道色）── */
+
+.space-accent-bar.is-cinema { background: var(--cinema); }
+
+.cinema-head-proxy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--pub-text);
+  font-weight: 600;
 }
 
-.cinema-chip-dot.is-ok { background: var(--pub); }
-.cinema-chip-dot.is-fail { background: var(--danger); }
-.cinema-chip-dot.is-warn { background: var(--warn); }
-
-.cinema-select {
-  height: 32px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--bg-soft);
-  color: var(--ink);
+.cinema-dock-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
   font-size: 12.5px;
-}
-
-/* 统一 3:4 海报网格（7→5→4→2） */
-.cinema-grid {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 16px 14px;
-}
-
-@media (max-width: 1240px) {
-  .cinema-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-}
-@media (max-width: 900px) {
-  .cinema-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-}
-@media (max-width: 640px) {
-  .cinema-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 10px; }
-}
-
-.cinema-card {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  text-decoration: none;
-  color: inherit;
-  cursor: pointer;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  text-align: left;
-  min-width: 0;
-  width: 100%;
-}
-
-.cinema-poster {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 3 / 4;
-  border-radius: var(--radius);
-  overflow: hidden;
-  background: var(--bg-soft);
-  border: 1px solid var(--border);
-  transition: transform .18s var(--ease-spring), box-shadow .18s ease, border-color .18s ease;
-}
-
-.cinema-card:hover .cinema-poster {
-  transform: translateY(-3px);
-  box-shadow: var(--shadow-hover);
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-}
-
-.cinema-poster .cover-img,
-.cinema-poster .cover-fallback {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.cinema-badge {
-  position: absolute;
-  padding: 2px 7px;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.35;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  max-width: calc(100% - 14px);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cinema-badge.tl {
-  top: 7px;
-  left: 7px;
-  background: rgba(15, 23, 42, 0.72);
-  color: #f8fafc;
-}
-
-.cinema-badge.tr {
-  top: 7px;
-  right: 7px;
-  background: rgba(0, 174, 236, 0.88);
-  color: #fff;
-}
-
-.cinema-badge.tr.is-rate {
-  background: rgba(245, 158, 11, 0.92);
-  color: #111827;
-}
-
-.cinema-badge.br {
-  bottom: 7px;
-  right: 7px;
-  background: rgba(15, 23, 42, 0.78);
-  color: #f8fafc;
-}
-
-.cinema-card-title {
-  margin: 8px 0 2px;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.cinema-card-meta {
-  font-size: 12px;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.cinema-skeleton-poster {
-  width: 100%;
-  aspect-ratio: 3 / 4;
-  border-radius: var(--radius);
-  background: linear-gradient(90deg, var(--bg-soft) 25%, var(--border) 50%, var(--bg-soft) 75%);
-  background-size: 200% 100%;
-  animation: cinema-shimmer 1.3s ease-in-out infinite;
-}
-
-.cinema-skeleton-line {
-  height: 13px;
-  margin-top: 8px;
-  border-radius: 6px;
-  background: var(--bg-soft);
-}
-
-@keyframes cinema-shimmer {
-  0% { background-position: 200% 0; }
-  100% { background-position: -200% 0; }
-}
-
-.cinema-alert {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 16px;
-  margin-bottom: 16px;
-  border-radius: var(--radius);
-  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border));
-  background: color-mix(in srgb, var(--danger) 8%, var(--card));
-  color: var(--ink);
-  font-size: 13px;
-}
-
-.cinema-simple-pager {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  margin-top: 24px;
-}
-
-/* ── 播放页 ── */
-
-.cinema-play-page {
-  width: 100%;
-  max-width: 1440px;
-  margin: 0 auto;
-  padding: 16px var(--page-gutter) 56px;
-}
-
-.cinema-play-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 360px;
-  gap: 18px;
-  align-items: start;
-}
-
-.cinema-play-layout.is-wide {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-@media (max-width: 1024px) {
-  .cinema-play-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.cinema-play-main {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.cinema-play-side {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.cinema-panel {
-  padding: 16px;
-  border-radius: var(--radius);
-  background: var(--card);
-  border: 1px solid var(--border);
-}
-
-.cinema-panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.cinema-panel-head h2,
-.cinema-panel-head h3 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 700;
+  color: var(--ink-2);
 }
 
 .cinema-source-list {
@@ -408,14 +239,15 @@
   overflow-y: auto;
 }
 
-.cinema-source-item {
+.cinema-source-item,
+button.cinema-source-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   width: 100%;
   padding: 9px 11px;
-  border-radius: var(--radius-sm);
+  border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--bg-soft);
   color: var(--ink);
@@ -424,13 +256,18 @@
   transition: border-color .15s ease, background-color .15s ease;
 }
 
-.cinema-source-item:hover {
-  border-color: var(--accent);
+.cinema-source-item:hover,
+button.cinema-source-item:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--cinema) 52%, var(--border));
+  background: color-mix(in srgb, var(--cinema-soft) 58%, var(--bg-soft));
+  color: var(--ink);
 }
 
-.cinema-source-item.is-active {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+.cinema-source-item.is-active,
+button.cinema-source-item.is-active:hover:not(:disabled) {
+  border-color: var(--cinema);
+  background: var(--cinema-soft);
+  color: var(--ink);
 }
 
 .cinema-source-item-main {
@@ -454,40 +291,6 @@
   text-overflow: ellipsis;
 }
 
-.cinema-ep-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
-  gap: 8px;
-  max-height: 360px;
-  overflow-y: auto;
-}
-
-.cinema-ep-btn {
-  padding: 7px 8px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--bg-soft);
-  color: var(--ink-2);
-  font-size: 12.5px;
-  cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  transition: border-color .15s ease, background-color .15s ease, color .15s ease;
-}
-
-.cinema-ep-btn:hover {
-  border-color: var(--accent);
-  color: var(--ink);
-}
-
-.cinema-ep-btn.is-active {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
-  font-weight: 600;
-}
-
 .cinema-play-overlay {
   display: flex;
   flex-direction: column;
@@ -505,48 +308,6 @@
   flex-wrap: wrap;
   justify-content: center;
   gap: 8px;
-}
-
-.cinema-meta-card {
-  display: flex;
-  gap: 16px;
-}
-
-@media (max-width: 640px) {
-  .cinema-meta-card { flex-direction: column; }
-}
-
-.cinema-meta-poster {
-  width: 112px;
-  flex-shrink: 0;
-  aspect-ratio: 3 / 4;
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-  border: 1px solid var(--border);
-}
-
-.cinema-meta-body {
-  min-width: 0;
-  flex: 1;
-}
-
-.cinema-meta-body h1 {
-  margin: 0 0 6px;
-  font-size: 20px;
-}
-
-.cinema-meta-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-
-.cinema-meta-summary {
-  margin: 8px 0 0;
-  font-size: 13px;
-  line-height: 1.65;
-  color: var(--ink-2);
 }
 
 /* ── 管理员影视片源表格 ── */

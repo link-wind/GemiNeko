@@ -25,6 +25,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -120,6 +121,45 @@ class CinemaSourcesIT {
                 INSERT INTO cinema_sources (id, source_key, name, api_url, last_latency_ms)
                 VALUES (?, 'neg_latency', '负延迟', 'https://93.184.216.34/api', -1)
                 """, UUID.randomUUID()));
+    }
+
+    @Test
+    void guestStreamFiltersBeforeCacheLookupAndRejectsMissingQueryAsJson(@Autowired CinemaCache cache) throws Exception {
+        for (String key : List.of("visible", "adult", "disabled")) {
+            jdbc.update("""
+                    INSERT INTO cinema_sources (id, source_key, name, api_url, is_adult, enabled)
+                    VALUES (?, ?, ?, 'https://example.invalid/api', ?, ?)
+                    """, UUID.randomUUID(), key, key, key.equals("adult"), !key.equals("disabled"));
+            cache.putIfCurrent(cache.sourceSearch, key + "|test", new CinemaCache.SingleSourceCacheEntry(List.of(), 7),
+                    CinemaCache.SOURCE_SEARCH_TTL_MS, cache.currentGeneration());
+        }
+        String route = baseUrl + "/api/v1/cinema/search/stream";
+        try (HttpClient guest = HttpClient.newHttpClient()) {
+            var invalid = guest.send(HttpRequest.newBuilder(URI.create(route)).header("Accept", "text/event-stream")
+                    .GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(400, invalid.statusCode(), invalid.body());
+            assertEquals("EMPTY_QUERY", mapper.readTree(invalid.body()).path("code").asString());
+            for (String params : List.of("", "&sources=adult,disabled&includeAdult=true", "&sources=disabled")) {
+                var request = HttpRequest.newBuilder(URI.create(route + "?q=test" + params))
+                        .header("Accept", "text/event-stream").GET().build();
+                var response = guest.send(request, HttpResponse.BodyHandlers.ofString());
+                assertEquals(200, response.statusCode(), response.body());
+                assertTrue(response.headers().firstValue("Content-Type").orElseThrow().startsWith("text/event-stream"));
+                var events = response.body().lines().filter(line -> line.startsWith("data:"))
+                        .map(line -> mapper.readTree(line.substring(5))).toList();
+                int expected = params.equals("&sources=disabled") ? 0 : 1;
+                assertEquals(expected + 2, events.size(), response.body());
+                assertEquals(expected, events.getFirst().path("totalSources").asInt());
+                assertEquals(expected, events.getLast().path("completedSources").asInt());
+                if (expected > 0) {
+                    var status = events.get(1).path("status");
+                    assertEquals(params.isEmpty() ? "visible" : "adult", status.path("sourceKey").asString());
+                    assertEquals("OK", status.path("status").asString());
+                }
+            }
+        } finally {
+            cache.invalidateAllMacCms();
+        }
     }
 
     @Test

@@ -134,9 +134,9 @@ mangashelf:
     douban-proxy: ${MANGASHELF_DOUBAN_PROXY:}
     tmdb-api-key: ${MANGASHELF_TMDB_API_KEY:}
     tmdb-proxy: ${MANGASHELF_TMDB_PROXY:}
-    source-timeout-ms: ${MANGASHELF_CINEMA_SOURCE_TIMEOUT_MS:4000}
+    source-timeout-ms: ${MANGASHELF_CINEMA_SOURCE_TIMEOUT_MS:3500}
     search-timeout-ms: ${MANGASHELF_CINEMA_SEARCH_TIMEOUT_MS:6000}
-    max-concurrency: ${MANGASHELF_CINEMA_MAX_CONCURRENCY:8}
+    max-concurrency: ${MANGASHELF_CINEMA_MAX_CONCURRENCY:24}
     hls-token-secret: ${MANGASHELF_CINEMA_HLS_SECRET:}
   mail:
     enabled: ${MANGASHELF_MAIL_ENABLED:false}

@@ -1,965 +1,532 @@
+import { useEffect, useState } from 'react'
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom'
+import { cinemaApi, type CinemaCapabilities, type TmdbGenre } from '../api'
 import {
-  AlertCircle, ArrowLeft, Clapperboard, Compass, Film,
-  Flame, Globe, RefreshCw, Search, Settings, X,
-} from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
-import {
-  ApiError,
-  cinemaApi,
-  type CinemaCapabilities,
-  type CinemaCategory,
-  type CinemaChannel,
-  type CinemaPageResult,
-  type CinemaSearchResponse,
-  type CinemaSourcePublic,
-  type DoubanDiscoverPage,
-  type TmdbDiscoverPage,
-  type TmdbGenre,
-} from '../api'
-import { useAuth } from '../auth'
+  CinemaCard,
+  CinemaError,
+  CinemaPosterSkeleton,
+  CinemaSourcePicker,
+  NoCinemaSources,
+  SourceIssues,
+} from '../components/CinemaDiscovery'
 import CoverImage from '../components/CoverImage'
-import Pagination from '../components/Pagination'
-import EmptyState from '../components/ui/EmptyState'
+import { InfoIcon, PlayIcon } from '../components/Icons'
+import CarouselRail from '../components/ui/CarouselRail'
 import SegmentedTabs, { type SegmentedTabItem } from '../components/ui/SegmentedTabs'
+import {
+  detailUrl,
+  detailPlayUrl,
+  poster,
+  preferredSource,
+  useCinemaRequest,
+  useCinemaSearchStream,
+  useCinemaSources,
+  workKey,
+  type CinemaWork,
+  type MediaType,
+} from '../lib/cinema'
 
-const DOUBAN_FALLBACK_MOVIE_TAGS = ['热门', '最新', '豆瓣高分', '冷门佳片', '华语', '欧美', '韩国', '日本']
-const DOUBAN_FALLBACK_TV_TAGS = ['热门', '国产剧', '综艺', '美剧', '日剧', '韩剧', '日本动画', '纪录片']
+type HeroSlide = { item: CinemaWork; type: MediaType }
+type CinemaRankTab = 'trending' | 'top_rated' | 'douban'
 
-const TMDB_YEARS = (() => {
-  const cur = new Date().getFullYear()
-  const out: number[] = []
-  for (let y = cur; y >= 1990; y--) out.push(y)
-  return out
-})()
+const FALLBACK_DOUBAN_TAGS = ['热门', '最新', '豆瓣高分', '冷门佳片', '华语', '欧美', '韩国', '日本']
 
-function parsePositiveInt(raw: string | null, fallback = 1): number {
-  const n = Number.parseInt(raw ?? '', 10)
-  return Number.isFinite(n) && n > 0 ? n : fallback
-}
-
-function buildPlayUrl(sourceKey: string, vodId: string, title: string): string {
-  const p = new URLSearchParams({ source: sourceKey, id: vodId, q: title })
-  return `/cinema/play?${p.toString()}`
-}
-
-/** 影视专区首页：三通道发现（片源最新 / 豆瓣热榜 / 可选 TMDB）+ 多源并发聚合搜索。 */
+/** 影视主页（与番剧首页 / 漫画首页统一骨架：高清 Hero + 缩略图托盘 → 70/30 精选推荐+多榜侧栏 → 专题横滑 → 最近更新 → 热门题材探索）。 */
 export default function Cinema() {
-  const { me } = useAuth()
-  const isAdmin = me?.role?.toUpperCase() === 'ADMIN'
-  const [params, setParams] = useSearchParams()
-
-  // ── 能力与可用片源 ──
-  const [caps, setCaps] = useState<CinemaCapabilities | null>(null)
-  const [capsReady, setCapsReady] = useState(false)
-  const [sources, setSources] = useState<CinemaSourcePublic[]>([])
-  const [sourcesReady, setSourcesReady] = useState(false)
-  const [capsError, setCapsError] = useState('')
-
-  // URL 驱动参数
-  const query = (params.get('q') ?? '').trim()
-  const rawChannel = params.get('channel') as CinemaChannel | null
-  const explicitChannel = rawChannel === 'latest' || rawChannel === 'douban' || rawChannel === 'tmdb'
-  const channel: CinemaChannel = useMemo(() => {
-    if (explicitChannel) {
-      if (rawChannel === 'tmdb' && caps && !caps.tmdbEnabled) {
-        return caps.enabledSourceCount > 0 ? 'latest' : 'douban'
-      }
-      return rawChannel
-    }
-    return caps?.defaultChannel ?? 'douban'
-  }, [explicitChannel, rawChannel, caps])
-
-  // 当 URL 未显式指定 channel 时等待 capabilities 返回后再决定首屏默认通道，避免首屏白发豆瓣请求
-  const discoveryReady = explicitChannel || capsReady
-
-  const selectedSource = params.get('source') || sources[0]?.sourceKey || ''
-  const selectedTypeId = params.get('typeId') ? parsePositiveInt(params.get('typeId'), 0) : 0
-  const page = parsePositiveInt(params.get('page'), 1)
-
-  const mediaType: 'movie' | 'tv' = params.get('type') === 'tv' ? 'tv' : 'movie'
-  const doubanTag = params.get('tag') || '热门'
-  const doubanSort: 'recommend' | 'time' | 'rank' =
-    params.get('sort') === 'time' ? 'time' : params.get('sort') === 'rank' ? 'rank' : 'recommend'
-
-  const rawTmdbFeed = params.get('feed') || 'trending'
-  const tmdbFeed = useMemo(() => {
-    if (mediaType === 'tv' && rawTmdbFeed === 'now_playing') return 'on_the_air'
-    if (mediaType === 'movie' && rawTmdbFeed === 'on_the_air') return 'now_playing'
-    return rawTmdbFeed
-  }, [mediaType, rawTmdbFeed])
-  const tmdbGenre = params.get('genre') ? parsePositiveInt(params.get('genre'), 0) : 0
-  const tmdbYear = params.get('year') ? parsePositiveInt(params.get('year'), 0) : 0
-  const tmdbSort = params.get('sort') || 'popularity'
-
-  const [searchInput, setSearchInput] = useState(query)
-  useEffect(() => { setSearchInput(query) }, [query])
-
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-  const [reloadTick, setReloadTick] = useState(0)
-
-  const [searchRes, setSearchRes] = useState<CinemaSearchResponse | null>(null)
-  const [searchSourceFilter, setSearchSourceFilter] = useState<string>('')
-
-  const [categories, setCategories] = useState<CinemaCategory[]>([])
-  const [latestPage, setLatestPage] = useState<CinemaPageResult | null>(null)
-
-  const [doubanTags, setDoubanTags] = useState<string[]>([])
-  const [doubanPage, setDoubanPage] = useState<DoubanDiscoverPage | null>(null)
-
-  const [tmdbGenres, setTmdbGenres] = useState<TmdbGenre[]>([])
-  const [tmdbPage, setTmdbPage] = useState<TmdbDiscoverPage | null>(null)
-
-  const reqSeqRef = useRef(0)
-
-  const patchParams = useCallback((patch: Record<string, string | null>, replace = false) => {
-    setParams(prev => {
-      const next = new URLSearchParams(prev)
-      for (const [k, v] of Object.entries(patch)) {
-        if (v === null || v === '') next.delete(k)
-        else next.set(k, v)
-      }
-      return next
-    }, { replace })
-  }, [setParams])
-
-  // 初始化加载能力声明与启用片源（独立完成，避免一处失败互相阻塞）
-  useEffect(() => {
-    let active = true
-    cinemaApi.capabilities()
-      .then(c => {
-        if (!active) return
-        setCaps(c)
-        setCapsError('')
-      })
-      .catch(e => {
-        if (!active) return
-        setCapsError(e instanceof ApiError ? e.message : '加载影视服务配置失败')
-      })
-      .finally(() => {
-        if (active) setCapsReady(true)
-      })
-
-    cinemaApi.sources()
-      .then(s => {
-        if (!active) return
-        setSources(s.items)
-      })
-      .catch(() => {
-        // 片源摘要失败不影响直接搜索与发现
-      })
-      .finally(() => {
-        if (active) setSourcesReady(true)
-      })
-
-    return () => { active = false }
-  }, [])
-
-  // ── 视图 A：多源并发搜索 ──
-  useEffect(() => {
-    if (!query) {
-      reqSeqRef.current++
-      setSearchRes(null)
-      setSearchSourceFilter('')
-      return
-    }
-    const seq = ++reqSeqRef.current
-    setLoading(true)
-    setError('')
-    setSearchSourceFilter('')
-    cinemaApi.search(query)
-      .then(res => {
-        if (seq !== reqSeqRef.current) return
-        setSearchRes(res)
-      })
-      .catch(e => {
-        if (seq !== reqSeqRef.current) return
-        setSearchRes(null)
-        setError(e instanceof ApiError ? e.message : '多源搜索失败，请稍后重试。')
-      })
-      .finally(() => {
-        if (seq === reqSeqRef.current) setLoading(false)
-      })
-    return () => {
-      reqSeqRef.current++
-    }
-  }, [query, reloadTick])
-
-  // ── 视图 B1：片源分类 ──
-  useEffect(() => {
-    if (query || !discoveryReady || channel !== 'latest' || !selectedSource) {
-      setCategories([])
-      return
-    }
-    let active = true
-    cinemaApi.categories(selectedSource)
-      .then(res => { if (active) setCategories(res.items) })
-      .catch(() => { if (active) setCategories([]) })
-    return () => { active = false }
-  }, [query, discoveryReady, channel, selectedSource])
-
-  // ── 视图 B1：片源最新分页 ──
-  useEffect(() => {
-    if (query || !discoveryReady || channel !== 'latest') return
-    if (!selectedSource) {
-      reqSeqRef.current++
-      setLatestPage(null)
-      setLoading(!sourcesReady)
-      setError('')
-      return
-    }
-    const seq = ++reqSeqRef.current
-    setLoading(true)
-    setError('')
-    cinemaApi.latest(selectedSource, { typeId: selectedTypeId || undefined, page })
-      .then(res => {
-        if (seq !== reqSeqRef.current) return
-        setLatestPage(res)
-      })
-      .catch(e => {
-        if (seq !== reqSeqRef.current) return
-        setLatestPage(null)
-        setError(e instanceof ApiError ? e.message : '读取片源最新列表失败。')
-      })
-      .finally(() => {
-        if (seq === reqSeqRef.current) setLoading(false)
-      })
-    return () => {
-      reqSeqRef.current++
-    }
-  }, [query, discoveryReady, sourcesReady, channel, selectedSource, selectedTypeId, page, reloadTick])
-
-  // ── 视图 B2：豆瓣标签 ──
-  useEffect(() => {
-    if (query || !discoveryReady || channel !== 'douban') return
-    let active = true
-    cinemaApi.doubanTags(mediaType)
-      .then(res => {
-        if (active && res.tags.length > 0) setDoubanTags(res.tags)
-      })
-      .catch(() => {
-        if (active) {
-          setDoubanTags(mediaType === 'tv' ? DOUBAN_FALLBACK_TV_TAGS : DOUBAN_FALLBACK_MOVIE_TAGS)
-        }
-      })
-    return () => { active = false }
-  }, [query, discoveryReady, channel, mediaType])
-
-  // ── 视图 B2：豆瓣发现分页 ──
-  useEffect(() => {
-    if (query || !discoveryReady || channel !== 'douban') return
-    const seq = ++reqSeqRef.current
-    setLoading(true)
-    setError('')
-    cinemaApi.doubanDiscover({ type: mediaType, tag: doubanTag, sort: doubanSort, page, limit: 21 })
-      .then(res => {
-        if (seq !== reqSeqRef.current) return
-        setDoubanPage(res)
-      })
-      .catch(e => {
-        if (seq !== reqSeqRef.current) return
-        setDoubanPage(null)
-        setError(e instanceof ApiError ? e.message : '豆瓣榜单加载失败，请稍后重试或切换其他通道。')
-      })
-      .finally(() => {
-        if (seq === reqSeqRef.current) setLoading(false)
-      })
-    return () => {
-      reqSeqRef.current++
-    }
-  }, [query, discoveryReady, channel, mediaType, doubanTag, doubanSort, page, reloadTick])
-
-  // ── 视图 B3：TMDB 题材 ──
-  useEffect(() => {
-    if (query || !discoveryReady || channel !== 'tmdb' || !caps?.tmdbEnabled) return
-    let active = true
-    cinemaApi.tmdbGenres(mediaType)
-      .then(res => { if (active) setTmdbGenres(res.genres) })
-      .catch(() => { if (active) setTmdbGenres([]) })
-    return () => { active = false }
-  }, [query, discoveryReady, channel, mediaType, caps?.tmdbEnabled])
-
-  // ── 视图 B3：TMDB 发现分页 ──
-  useEffect(() => {
-    if (query || !discoveryReady || channel !== 'tmdb' || !caps?.tmdbEnabled) return
-    const seq = ++reqSeqRef.current
-    setLoading(true)
-    setError('')
-    cinemaApi.tmdbDiscover({
-      type: mediaType,
-      feed: tmdbFeed,
-      genre: tmdbGenre || undefined,
-      year: tmdbYear || undefined,
-      sort: tmdbSort,
-      page,
-    })
-      .then(res => {
-        if (seq !== reqSeqRef.current) return
-        setTmdbPage(res)
-      })
-      .catch(e => {
-        if (seq !== reqSeqRef.current) return
-        setTmdbPage(null)
-        setError(e instanceof ApiError ? e.message : 'TMDB 片库加载失败，请稍后重试。')
-      })
-      .finally(() => {
-        if (seq === reqSeqRef.current) setLoading(false)
-      })
-    return () => {
-      reqSeqRef.current++
-    }
-  }, [query, discoveryReady, channel, mediaType, tmdbFeed, tmdbGenre, tmdbYear, tmdbSort, page, caps?.tmdbEnabled, reloadTick])
-
-  const channelTabs: SegmentedTabItem<CinemaChannel>[] = useMemo(() => {
-    const tabs: SegmentedTabItem<CinemaChannel>[] = [
-      { value: 'latest', label: '片源最新', icon: <Flame size={14} />, count: sources.length || undefined },
-      { value: 'douban', label: '豆瓣热榜', icon: <Compass size={14} /> },
-    ]
-    if (caps?.tmdbEnabled) {
-      tabs.push({ value: 'tmdb', label: 'TMDB 片库', icon: <Globe size={14} /> })
-    }
-    return tabs
-  }, [caps?.tmdbEnabled, sources.length])
-
-  function submitSearch(e: React.FormEvent) {
-    e.preventDefault()
-    const trimmed = searchInput.trim()
-    if (!trimmed) {
-      patchParams({ q: null })
-      return
-    }
-    patchParams({ q: trimmed })
+  const [params] = useSearchParams()
+  const query = params.get('q')?.trim()
+  const channel = params.get('channel')
+  if (!query && (channel === 'tmdb' || channel === 'douban' || channel === 'latest')) {
+    const next = new URLSearchParams(params)
+    next.set('kind', 'cinema')
+    return <Navigate replace to={'/index?' + next} />
   }
-
-  function switchChannel(next: CinemaChannel) {
-    setParams(prev => {
-      const p = new URLSearchParams()
-      p.set('channel', next)
-      if (next === 'latest' && prev.get('source')) {
-        p.set('source', prev.get('source')!)
-      }
-      return p
-    })
-  }
-
-  function triggerTitleSearch(title: string) {
-    patchParams({ q: title })
-  }
-
-  const filteredSearchHits = useMemo(() => {
-    if (!searchRes) return []
-    if (!searchSourceFilter) return searchRes.items
-    return searchRes.items.filter(it => it.sourceKey === searchSourceFilter)
-  }, [searchRes, searchSourceFilter])
-
-  const activeDoubanTags = doubanTags.length > 0
-    ? doubanTags
-    : (mediaType === 'tv' ? DOUBAN_FALLBACK_TV_TAGS : DOUBAN_FALLBACK_MOVIE_TAGS)
-
-  const noConfiguredSourcesForSearch = sourcesReady
-    && sources.length === 0
-    && (!searchRes || searchRes.sourceStatuses.length === 0)
-
   return (
-    <main className="cinema-page">
-      <section className="cinema-hero">
-        <div className="cinema-hero-head">
-          <h1>影视空间</h1>
-          <p className="muted">
-            片源实时最新、豆瓣口碑热榜{caps?.tmdbEnabled ? '与 TMDB 全球片库' : ''} · 多片源并发聚合直连播放
-          </p>
-        </div>
-
-        <form className="cinema-search-form" onSubmit={submitSearch} role="search">
-          <div className="cinema-search-input-wrap">
-            <Search size={16} aria-hidden="true" />
-            <input
-              type="text"
-              value={searchInput}
-              onChange={e => setSearchInput(e.target.value)}
-              placeholder="搜索电影、剧集、综艺或演员…"
-              aria-label="多源搜索影视"
-            />
-            {searchInput && (
-              <button
-                type="button"
-                className="cinema-search-clear"
-                aria-label="清空搜索"
-                onClick={() => {
-                  setSearchInput('')
-                  if (query) patchParams({ q: null })
-                }}
-              >
-                <X size={14} />
-              </button>
-            )}
-          </div>
-          <button type="submit" className="btn primary mini">搜索</button>
-          {isAdmin && (
-            <Link to="/settings?tab=admin#cinema-sources" className="btn ghost mini" title="管理影视片源">
-              <Settings size={14} />
-              <span>片源</span>
-            </Link>
-          )}
-        </form>
-      </section>
-
-      {capsError && (
-        <div className="cinema-alert" role="alert">
-          <span><AlertCircle size={15} style={{ verticalAlign: -2, marginRight: 6 }} />{capsError}</span>
-        </div>
-      )}
-
-      {/* ── 模式 1：多源并发搜索结果视图 ── */}
-      {query ? (
-        <section>
-          <div className="cinema-toolbar">
-            <div className="row-inline" style={{ gap: 10, flexWrap: 'wrap' }}>
-              <button type="button" className="btn ghost mini" onClick={() => patchParams({ q: null })}>
-                <ArrowLeft size={14} />
-                <span>返回发现</span>
-              </button>
-              <strong>「{query}」多源搜索结果</strong>
-              {searchRes && (
-                <span className="muted tabular-nums">
-                  共命中 {searchRes.totalHits} 条 · 参与 {searchRes.sourceStatuses.length} 个片源
-                </span>
-              )}
-            </div>
-            <button type="button" className="btn ghost mini" onClick={() => setReloadTick(t => t + 1)} disabled={loading}>
-              <RefreshCw size={14} />
-              <span>重新检索</span>
-            </button>
-          </div>
-
-          {searchRes && searchRes.sourceStatuses.length > 0 && (
-            <div className="cinema-filter-bar">
-              <div className="cinema-filter-row">
-                <span className="cinema-filter-label">片源状态</span>
-                <button
-                  type="button"
-                  aria-pressed={searchSourceFilter === ''}
-                  className={'cinema-chip' + (searchSourceFilter === '' ? ' is-active' : '')}
-                  onClick={() => setSearchSourceFilter('')}
-                >
-                  全部 ({searchRes.totalHits})
-                </button>
-                {searchRes.sourceStatuses.map(st => {
-                  const dotCls = st.status === 'OK' ? 'is-ok' : (st.status === 'TIMEOUT' || st.status === 'BUSY') ? 'is-warn' : 'is-fail'
-                  const statusLabel = st.status === 'OK'
-                    ? `${st.hitCount}条 · ${st.latencyMs}ms`
-                    : st.status === 'TIMEOUT'
-                      ? '超时'
-                      : st.status === 'BUSY'
-                        ? '繁忙'
-                        : st.status === 'CIRCUIT_OPEN'
-                          ? '熔断'
-                          : '失败'
-                  const label = `${st.sourceName} · ${statusLabel}`
-                  return (
-                    <button
-                      key={st.sourceKey}
-                      type="button"
-                      aria-pressed={searchSourceFilter === st.sourceKey}
-                      className={'cinema-chip' + (searchSourceFilter === st.sourceKey ? ' is-active' : '')}
-                      title={st.error || label}
-                      onClick={() => setSearchSourceFilter(cur => cur === st.sourceKey ? '' : st.sourceKey)}
-                    >
-                      <span className={`cinema-chip-dot ${dotCls}`} />
-                      <span>{label}</span>
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          )}
-
-          {error && (
-            <div className="cinema-alert" role="alert">
-              <span>{error}</span>
-              <button type="button" className="btn ghost mini" onClick={() => setReloadTick(t => t + 1)}>重试</button>
-            </div>
-          )}
-
-          {loading ? (
-            <CinemaSkeletonGrid count={14} />
-          ) : error ? null : noConfiguredSourcesForSearch ? (
-            <EmptyState
-              icon={<Film size={28} />}
-              title="尚未配置影视片源"
-              description="当前站点还没有启用任何 MacCMS V10 片源。管理员可粘贴 MoonTV config.json 一键导入片源后即可解锁全网多源搜索与直连播放。"
-              action={
-                isAdmin ? (
-                  <Link to="/settings?tab=admin#cinema-sources" className="btn primary">前往站点管理中心导入片源</Link>
-                ) : (
-                  <button type="button" className="btn ghost" onClick={() => patchParams({ q: null })}>返回浏览榜单</button>
-                )
-              }
-            />
-          ) : filteredSearchHits.length === 0 ? (
-            <EmptyState
-              icon={<Search size={28} />}
-              title={`未找到「${query}」的可播资源`}
-              description="可以尝试简化关键词（例如去掉季数或副标题），或请管理员在站点管理中心补充更多片源。"
-              action={
-                <button type="button" className="btn ghost" onClick={() => patchParams({ q: null })}>返回发现页</button>
-              }
-            />
-          ) : (
-            <div className="cinema-grid">
-              {filteredSearchHits.map(item => (
-                <Link
-                  key={`${item.sourceKey}:${item.vodId}`}
-                  to={buildPlayUrl(item.sourceKey, item.vodId, item.title)}
-                  className="cinema-card"
-                >
-                  <div className="cinema-poster">
-                    <CoverImage src={item.cover} alt={item.title} />
-                    <span className="cinema-badge tl">{item.sourceName}</span>
-                    {item.hasM3u8 && <span className="cinema-badge tr">M3U8</span>}
-                    {item.remarks && <span className="cinema-badge br">{item.remarks}</span>}
-                  </div>
-                  <div className="cinema-card-title" title={item.title}>{item.title}</div>
-                  <div className="cinema-card-meta">
-                    {[item.year, item.area, item.typeName, item.episodeCount > 0 ? `${item.episodeCount}集` : '']
-                      .filter(Boolean).join(' · ') || `${item.latencyMs}ms`}
-                  </div>
-                </Link>
-              ))}
-            </div>
-          )}
-        </section>
-      ) : !discoveryReady ? (
-        <CinemaSkeletonGrid count={14} />
-      ) : (
-        /* ── 模式 2：三通道发现视图 ── */
-        <section>
-          <div className="cinema-toolbar">
-            <SegmentedTabs
-              layoutId="cinema-channel-tabs"
-              ariaLabel="影视发现通道"
-              value={channel}
-              onChange={switchChannel}
-              items={channelTabs}
-            />
-            <button type="button" className="btn ghost mini" onClick={() => setReloadTick(t => t + 1)} disabled={loading}>
-              <RefreshCw size={14} />
-              <span>刷新</span>
-            </button>
-          </div>
-
-          {/* 通道 1：片源实时最新（所见即播） */}
-          {channel === 'latest' && (
-            <>
-              {sourcesReady && sources.length === 0 ? (
-                <EmptyState
-                  icon={<Clapperboard size={28} />}
-                  title="尚未配置影视片源"
-                  description="导入 MacCMS V10 / MoonTV 片源后即可按片源实时浏览最新更新电影与剧集，点击即播不落空。"
-                  action={
-                    <div className="row-inline" style={{ gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
-                      <button type="button" className="btn primary" onClick={() => switchChannel('douban')}>
-                        先逛豆瓣热榜
-                      </button>
-                      {isAdmin && (
-                        <Link to="/settings?tab=admin#cinema-sources" className="btn ghost">
-                          前往导入 MoonTV 片源
-                        </Link>
-                      )}
-                    </div>
-                  }
-                />
-              ) : (
-                <>
-                  <div className="cinema-filter-bar">
-                    <div className="cinema-filter-row">
-                      <span className="cinema-filter-label">片源</span>
-                      {sources.map(src => {
-                        const dotCls = src.lastStatus === 'OK' ? 'is-ok' : src.lastStatus === 'FAILED' ? 'is-fail' : ''
-                        return (
-                          <button
-                            key={src.sourceKey}
-                            type="button"
-                            aria-pressed={selectedSource === src.sourceKey}
-                            className={'cinema-chip' + (selectedSource === src.sourceKey ? ' is-active' : '')}
-                            onClick={() => patchParams({ channel: 'latest', source: src.sourceKey, typeId: null, page: null })}
-                          >
-                            <span className={`cinema-chip-dot ${dotCls}`} />
-                            <span>{src.name}</span>
-                            {src.lastLatencyMs !== null && <span className="muted">{src.lastLatencyMs}ms</span>}
-                          </button>
-                        )
-                      })}
-                    </div>
-                    {categories.length > 0 && (
-                      <div className="cinema-filter-row">
-                        <span className="cinema-filter-label">分类</span>
-                        <button
-                          type="button"
-                          aria-pressed={selectedTypeId === 0}
-                          className={'cinema-chip' + (selectedTypeId === 0 ? ' is-active' : '')}
-                          onClick={() => patchParams({ typeId: null, page: null })}
-                        >
-                          全部最新
-                        </button>
-                        {categories.map(cat => (
-                          <button
-                            key={cat.typeId}
-                            type="button"
-                            aria-pressed={selectedTypeId === cat.typeId}
-                            className={'cinema-chip' + (selectedTypeId === cat.typeId ? ' is-active' : '')}
-                            onClick={() => patchParams({ typeId: String(cat.typeId), page: null })}
-                          >
-                            {cat.name}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {error && (
-                    <div className="cinema-alert" role="alert">
-                      <span>{error}</span>
-                      <button type="button" className="btn ghost mini" onClick={() => setReloadTick(t => t + 1)}>重试</button>
-                    </div>
-                  )}
-
-                  {loading ? (
-                    <CinemaSkeletonGrid count={14} />
-                  ) : latestPage && latestPage.items.length > 0 ? (
-                    <>
-                      <div className="cinema-grid">
-                        {latestPage.items.map(item => (
-                          <Link
-                            key={`${item.sourceKey}:${item.vodId}`}
-                            to={buildPlayUrl(item.sourceKey, item.vodId, item.title)}
-                            className="cinema-card"
-                          >
-                            <div className="cinema-poster">
-                              <CoverImage src={item.cover} alt={item.title} />
-                              {item.typeName && <span className="cinema-badge tl">{item.typeName}</span>}
-                              {item.hasM3u8 && <span className="cinema-badge tr">M3U8</span>}
-                              {item.remarks && <span className="cinema-badge br">{item.remarks}</span>}
-                            </div>
-                            <div className="cinema-card-title" title={item.title}>{item.title}</div>
-                            <div className="cinema-card-meta">
-                              {[item.year, item.area, item.updatedAt ? item.updatedAt.slice(0, 10) : '']
-                                .filter(Boolean).join(' · ') || item.sourceName}
-                            </div>
-                          </Link>
-                        ))}
-                      </div>
-                      <Pagination
-                        page={latestPage.page}
-                        totalPages={latestPage.pageCount}
-                        total={latestPage.total}
-                        loading={loading}
-                        onChange={next => patchParams({ page: next > 1 ? String(next) : null })}
-                      />
-                    </>
-                  ) : !error ? (
-                    <EmptyState icon={<Film size={28} />} title="该分类暂无条目" description="请切换其他分类或片源查看。" />
-                  ) : null}
-                </>
-              )}
-            </>
-          )}
-
-          {/* 通道 2：豆瓣权威热榜 */}
-          {channel === 'douban' && (
-            <>
-              <div className="cinema-filter-bar">
-                <div className="cinema-filter-row" style={{ justifyContent: 'space-between' }}>
-                  <div className="cinema-filter-row">
-                    <span className="cinema-filter-label">类型</span>
-                    <button
-                      type="button"
-                      aria-pressed={mediaType === 'movie'}
-                      className={'cinema-chip' + (mediaType === 'movie' ? ' is-active' : '')}
-                      onClick={() => patchParams({ channel: 'douban', type: 'movie', tag: '热门', page: null })}
-                    >
-                      电影
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={mediaType === 'tv'}
-                      className={'cinema-chip' + (mediaType === 'tv' ? ' is-active' : '')}
-                      onClick={() => patchParams({ channel: 'douban', type: 'tv', tag: '热门', page: null })}
-                    >
-                      剧集 / 综艺
-                    </button>
-                  </div>
-                  <div className="cinema-filter-row">
-                    <span className="cinema-filter-label">排序</span>
-                    <select
-                      className="cinema-select"
-                      value={doubanSort}
-                      aria-label="豆瓣排序"
-                      onChange={e => patchParams({ sort: e.target.value, page: null })}
-                    >
-                      <option value="recommend">按热度</option>
-                      <option value="time">按时间</option>
-                      <option value="rank">按评分</option>
-                    </select>
-                  </div>
-                </div>
-                <div className="cinema-filter-row">
-                  <span className="cinema-filter-label">标签</span>
-                  {activeDoubanTags.map(t => (
-                    <button
-                      key={t}
-                      type="button"
-                      aria-pressed={doubanTag === t}
-                      className={'cinema-chip' + (doubanTag === t ? ' is-active' : '')}
-                      onClick={() => patchParams({ tag: t, page: null })}
-                    >
-                      {t}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {error && (
-                <div className="cinema-alert" role="alert">
-                  <span>{error}</span>
-                  <div className="row-inline" style={{ gap: 8 }}>
-                    <button type="button" className="btn ghost mini" onClick={() => setReloadTick(t => t + 1)}>重试</button>
-                    {sources.length > 0 && (
-                      <button type="button" className="btn primary mini" onClick={() => switchChannel('latest')}>
-                        改看片源最新
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {loading ? (
-                <CinemaSkeletonGrid count={14} />
-              ) : doubanPage && doubanPage.items.length > 0 ? (
-                <>
-                  <div className="cinema-grid">
-                    {doubanPage.items.map(item => (
-                      <button
-                        key={item.doubanId}
-                        type="button"
-                        className="cinema-card"
-                        onClick={() => triggerTitleSearch(item.title)}
-                      >
-                        <div className="cinema-poster">
-                          <CoverImage src={item.coverProxyUrl} alt={item.title} />
-                          {item.isNew && <span className="cinema-badge tl">新上线</span>}
-                          {item.rate && <span className="cinema-badge tr is-rate">★ {item.rate}</span>}
-                          {item.episodesInfo && <span className="cinema-badge br">{item.episodesInfo}</span>}
-                        </div>
-                        <div className="cinema-card-title" title={item.title}>{item.title}</div>
-                        <div className="cinema-card-meta">点击多源搜片播放</div>
-                      </button>
-                    ))}
-                  </div>
-                  <div className="cinema-simple-pager">
-                    <button
-                      type="button"
-                      className="pg-btn"
-                      disabled={doubanPage.page <= 1}
-                      onClick={() => patchParams({ page: doubanPage.page > 2 ? String(doubanPage.page - 1) : null })}
-                    >
-                      上一页
-                    </button>
-                    <span className="muted tabular-nums">第 {doubanPage.page} 页</span>
-                    <button
-                      type="button"
-                      className="pg-btn"
-                      disabled={!doubanPage.hasMore}
-                      onClick={() => patchParams({ page: String(doubanPage.page + 1) })}
-                    >
-                      下一页
-                    </button>
-                  </div>
-                </>
-              ) : !error ? (
-                <EmptyState icon={<Compass size={28} />} title="暂无豆瓣榜单条目" description="可切换其他标签或查看片源最新。" />
-              ) : null}
-            </>
-          )}
-
-          {/* 通道 3：可选 TMDB 全球片库 */}
-          {channel === 'tmdb' && caps?.tmdbEnabled && (
-            <>
-              <div className="cinema-filter-bar">
-                <div className="cinema-filter-row" style={{ justifyContent: 'space-between' }}>
-                  <div className="cinema-filter-row">
-                    <span className="cinema-filter-label">类型</span>
-                    <button
-                      type="button"
-                      aria-pressed={mediaType === 'movie'}
-                      className={'cinema-chip' + (mediaType === 'movie' ? ' is-active' : '')}
-                      onClick={() => patchParams({
-                        channel: 'tmdb',
-                        type: 'movie',
-                        feed: tmdbFeed === 'on_the_air' ? 'now_playing' : tmdbFeed,
-                        genre: null,
-                        page: null,
-                      })}
-                    >
-                      电影
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={mediaType === 'tv'}
-                      className={'cinema-chip' + (mediaType === 'tv' ? ' is-active' : '')}
-                      onClick={() => patchParams({
-                        channel: 'tmdb',
-                        type: 'tv',
-                        feed: tmdbFeed === 'now_playing' ? 'on_the_air' : tmdbFeed,
-                        genre: null,
-                        page: null,
-                      })}
-                    >
-                      剧集
-                    </button>
-                  </div>
-                  <div className="cinema-filter-row">
-                    <select
-                      className="cinema-select"
-                      value={tmdbYear || ''}
-                      aria-label="按年份筛选"
-                      onChange={e => patchParams({
-                        feed: e.target.value ? 'discover' : tmdbFeed,
-                        year: e.target.value || null,
-                        page: null,
-                      })}
-                    >
-                      <option value="">全部年份</option>
-                      {TMDB_YEARS.map(y => <option key={y} value={y}>{y} 年</option>)}
-                    </select>
-                    <select
-                      className="cinema-select"
-                      value={tmdbSort}
-                      aria-label="TMDB 排序"
-                      onChange={e => patchParams({ feed: 'discover', sort: e.target.value, page: null })}
-                    >
-                      <option value="popularity">按热度</option>
-                      <option value="rating">按高分</option>
-                      <option value="date">按最新上映</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="cinema-filter-row">
-                  <span className="cinema-filter-label">榜单</span>
-                  {[
-                    { value: 'trending', label: '本周趋势' },
-                    { value: mediaType === 'movie' ? 'now_playing' : 'on_the_air', label: mediaType === 'movie' ? '正在热映' : '正在热播' },
-                    { value: 'top_rated', label: '高分经典' },
-                    { value: 'discover', label: '多维片库' },
-                  ].map(f => (
-                    <button
-                      key={f.value}
-                      type="button"
-                      aria-pressed={tmdbFeed === f.value}
-                      className={'cinema-chip' + (tmdbFeed === f.value ? ' is-active' : '')}
-                      onClick={() => patchParams({
-                        feed: f.value,
-                        genre: f.value === 'discover' ? (tmdbGenre ? String(tmdbGenre) : null) : null,
-                        year: f.value === 'discover' ? (tmdbYear ? String(tmdbYear) : null) : null,
-                        page: null,
-                      })}
-                    >
-                      {f.label}
-                    </button>
-                  ))}
-                </div>
-
-                {tmdbGenres.length > 0 && (
-                  <div className="cinema-filter-row">
-                    <span className="cinema-filter-label">题材</span>
-                    <button
-                      type="button"
-                      aria-pressed={tmdbGenre === 0}
-                      className={'cinema-chip' + (tmdbGenre === 0 ? ' is-active' : '')}
-                      onClick={() => patchParams({ genre: null, page: null })}
-                    >
-                      全部
-                    </button>
-                    {tmdbGenres.map(g => (
-                      <button
-                        key={g.id}
-                        type="button"
-                        aria-pressed={tmdbGenre === g.id}
-                        className={'cinema-chip' + (tmdbGenre === g.id ? ' is-active' : '')}
-                        onClick={() => patchParams({ feed: 'discover', genre: String(g.id), page: null })}
-                      >
-                        {g.name}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {error && (
-                <div className="cinema-alert" role="alert">
-                  <span>{error}</span>
-                  <button type="button" className="btn ghost mini" onClick={() => setReloadTick(t => t + 1)}>重试</button>
-                </div>
-              )}
-
-              {loading ? (
-                <CinemaSkeletonGrid count={14} />
-              ) : tmdbPage && tmdbPage.items.length > 0 ? (
-                <>
-                  <div className="cinema-grid">
-                    {tmdbPage.items.map(item => (
-                      <button
-                        key={item.tmdbId}
-                        type="button"
-                        className="cinema-card"
-                        title={item.overview || item.title}
-                        onClick={() => triggerTitleSearch(item.title)}
-                      >
-                        <div className="cinema-poster">
-                          <CoverImage src={item.coverProxyUrl} alt={item.title} />
-                          {item.year && <span className="cinema-badge tl">{item.year}</span>}
-                          {item.rate && <span className="cinema-badge tr is-rate">★ {item.rate}</span>}
-                        </div>
-                        <div className="cinema-card-title" title={item.title}>{item.title}</div>
-                        <div className="cinema-card-meta">
-                          {item.originalTitle && item.originalTitle !== item.title
-                            ? item.originalTitle
-                            : '点击多源搜片播放'}
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                  <Pagination
-                    page={tmdbPage.page}
-                    totalPages={tmdbPage.totalPages}
-                    total={tmdbPage.totalResults}
-                    loading={loading}
-                    onChange={next => patchParams({ page: next > 1 ? String(next) : null })}
-                  />
-                </>
-              ) : !error ? (
-                <EmptyState icon={<Globe size={28} />} title="暂无 TMDB 匹配条目" description="请放宽年份或题材筛选条件。" />
-              ) : null}
-            </>
-          )}
-        </section>
-      )}
+    <main className="home-page is-cinema">
+      {query ? <SearchResults key={query} query={query} /> : <Discovery />}
     </main>
   )
 }
 
-function CinemaSkeletonGrid({ count }: { count: number }) {
+function SearchResults({ query }: { query: string }) {
+  const navigate = useNavigate()
+  const [source, setSource] = useState('')
+  const search = useCinemaSearchStream(query)
+  const { items, sourceStatuses, streaming, completedSources, totalSources } = search
+  const hits = source ? items.filter(hit => hit.sourceKey === source) : items
+  function retry() {
+    setSource('')
+    search.retry()
+  }
   return (
-    <div className="cinema-grid" aria-busy="true" aria-label="正在加载影视内容">
-      {Array.from({ length: count }, (_, i) => (
-        <div key={i}>
-          <div className="cinema-skeleton-poster" />
-          <div className="cinema-skeleton-line" style={{ width: '82%' }} />
-          <div className="cinema-skeleton-line" style={{ width: '54%', height: 11 }} />
+    <section>
+      <div className="section-head">
+        <h2>
+          搜索结果：「{query}」
+          {streaming && (
+            <span className="muted" style={{ fontSize: 13, fontWeight: 400, marginLeft: 8 }}>
+              搜索中{totalSources > 0 && ` ${completedSources}/${totalSources}`}…
+            </span>
+          )}
+        </h2>
+        <div className="row-inline">
+          {items.length > 0 && (
+            <select className="cinema-select" aria-label="筛选搜索片源" value={source} onChange={e => setSource(e.target.value)}>
+              <option value="">全部结果（{items.length}）</option>
+              {sourceStatuses.filter(s => s.hitCount > 0).map(s => (
+                <option key={s.sourceKey} value={s.sourceKey}>{s.sourceName}（{s.hitCount}）</option>
+              ))}
+            </select>
+          )}
+          <button type="button" className="mini ghost" onClick={() => navigate('/cinema')}>返回影视</button>
         </div>
-      ))}
-    </div>
+      </div>
+
+      {streaming && !items.length && <CinemaPosterSkeleton count={14} />}
+      {search.interrupted && (
+        <CinemaError label={search.failed
+          ? (query.length > 100 ? '关键词不能超过 100 个字符' : '搜索失败，请稍后再试')
+          : '搜索连接中断，已保留收到的结果。'} retry={retry} />
+      )}
+      {search.done && !search.interrupted && !totalSources && <NoCinemaSources />}
+      {search.done && <SourceIssues statuses={sourceStatuses} />}
+      {search.done && !search.interrupted && totalSources > 0 && !items.length && (
+        <p className="muted">没有找到匹配的作品，换个关键词试试。</p>
+      )}
+      {hits.length > 0 && (
+        <div className="card-grid">
+          {hits.map(item => <CinemaCard key={workKey(item)} item={item} showSource />)}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function Discovery() {
+  const caps = useCinemaRequest('capabilities', cinemaApi.capabilities)
+  if (caps.failed) return <CinemaError label="暂时无法加载影视推荐" retry={caps.retry} />
+  if (!caps.data) {
+    return (
+      <>
+        <div className="skeleton-box hero-skeleton" role="status" aria-label="加载影视推荐" />
+        <section style={{ marginTop: 30 }}>
+          <div className="skeleton-box" style={{ width: 140, height: 22, marginBottom: 14, borderRadius: 8 }} />
+          <CinemaPosterSkeleton count={7} />
+        </section>
+      </>
+    )
+  }
+  return <Recommendations caps={caps.data} />
+}
+
+function useTrends(type: MediaType, tmdb: boolean, douban: boolean) {
+  return useCinemaRequest<CinemaWork[]>(tmdb || douban ? `${tmdb ? 'tmdb' : 'douban'}:${type}` : null, async () => tmdb
+    ? (await cinemaApi.tmdbDiscover({ type, feed: 'trending' })).items
+    : (await cinemaApi.doubanDiscover({ type, tag: '热门', sort: 'recommend', page: 1 })).items)
+}
+
+function heroItems(type: MediaType, items: CinemaWork[] = []): HeroSlide[] {
+  return items.map(item => ({ type, item }))
+}
+
+function Recommendations({ caps }: { caps: CinemaCapabilities }) {
+  const { tmdbEnabled: tmdb, doubanEnabled: douban, enabledSourceCount } = caps
+  const hasSources = enabledSourceCount > 0
+  const [recType, setRecType] = useState<MediaType>('movie')
+  const [rankTab, setRankTab] = useState<CinemaRankTab>('trending')
+  const [source, setSource] = useState('')
+
+  const movies = useTrends('movie', tmdb, douban)
+  const series = useTrends('tv', tmdb, douban)
+  const featuredReq = recType === 'movie' ? movies : series
+
+  const movieGenres = useCinemaRequest(tmdb ? 'movie' : null, () => cinemaApi.tmdbGenres('movie'))
+  const tvGenres = useCinemaRequest(tmdb ? 'tv' : null, () => cinemaApi.tmdbGenres('tv'))
+  const genres = [...(movieGenres.data?.genres ?? []), ...(tvGenres.data?.genres ?? [])]
+
+  const recent = useCinemaRequest<CinemaWork[]>(tmdb || douban ? 'recent' : null, async () => tmdb
+    ? (await cinemaApi.tmdbDiscover({ type: 'movie', feed: 'now_playing' })).items
+    : (await cinemaApi.doubanDiscover({ type: 'movie', tag: '豆瓣高分', sort: 'rank', page: 1 })).items)
+
+  const topRated = useCinemaRequest<CinemaWork[]>(tmdb ? 'tmdb:top_rated' : null, async () =>
+    (await cinemaApi.tmdbDiscover({ type: 'movie', feed: 'top_rated' })).items)
+
+  const doubanRank = useCinemaRequest<CinemaWork[]>(douban && tmdb ? 'douban:rank' : null, async () =>
+    (await cinemaApi.doubanDiscover({ type: 'movie', tag: '豆瓣高分', sort: 'rank', page: 1 })).items)
+
+  const doubanTags = useCinemaRequest(!tmdb && douban ? 'douban:tags' : null, () => cinemaApi.doubanTags('movie'))
+
+  const sources = useCinemaSources(hasSources)
+  const sourceKey = source || preferredSource(sources.data ?? [])?.sourceKey || ''
+  const latest = useCinemaRequest(sourceKey || null, async () => (await cinemaApi.latest(sourceKey)).items)
+
+  // Hero 候选：优先 TMDB 真实宽屏剧照，缺失时自动降级到海报（复用首页环境光+竖海报）
+  // 电影与剧集的 TMDB 编号可相同，混合轮播始终保留各自的媒体类型。
+  const trends = [...heroItems('movie', movies.data), ...heroItems('tv', series.data)]
+  const stills = trends.filter(({ item }) => 'backdropProxyUrl' in item && item.backdropProxyUrl)
+  const waitingHero = movies.loading || (!stills.length && series.loading)
+  const fallbackHero = useTrends('movie', false, tmdb && douban && !waitingHero && !stills.length)
+  const slides = stills.length ? stills
+    : [...heroItems('movie', fallbackHero.data), ...trends, ...heroItems('movie', latest.data)].filter(({ item }) => poster(item))
+  const heroSlides = Array.from(new Map(slides.map(slide => [slide.type + workKey(slide.item), slide])).values()).slice(0, 4)
+  const loadingHero = waitingHero || fallbackHero.loading || (!heroSlides.length && (sources.loading || latest.loading))
+
+  // 右侧榜单标签与条目（完全对齐首页 01-09 侧栏榜单）
+  const rankTabs: SegmentedTabItem<CinemaRankTab>[] = tmdb
+    ? [
+        { value: 'trending', label: '热榜' },
+        { value: 'top_rated', label: '高分' },
+        ...(douban ? [{ value: 'douban' as const, label: '豆瓣' }] : []),
+      ]
+    : [
+        { value: 'trending', label: '电影' },
+        { value: 'top_rated', label: '剧集' },
+      ]
+
+  const rankItems: CinemaWork[] = tmdb
+    ? (rankTab === 'top_rated'
+        ? (topRated.data ?? [])
+        : rankTab === 'douban'
+          ? (doubanRank.data ?? [])
+          : (movies.data ?? []))
+    : (rankTab === 'top_rated' ? (series.data ?? []) : (movies.data ?? []))
+
+  const featuredItems = (featuredReq.data ?? []).slice(0, 8)
+  const recentItems = (recent.data ?? []).slice(0, 14)
+  const latestItems = (latest.data ?? []).slice(0, 14)
+  const exploreGenres = (movieGenres.data?.genres ?? []).slice(0, 16)
+  const exploreDoubanTags = (doubanTags.data?.tags ?? FALLBACK_DOUBAN_TAGS).slice(0, 16)
+
+  return (
+    <>
+      {loadingHero ? (
+        <div className="skeleton-box hero-skeleton" role="status" aria-label="加载影视推荐" />
+      ) : heroSlides.length > 0 ? (
+        <CinemaHero items={heroSlides} genres={genres} />
+      ) : null}
+
+      {!hasSources && (
+        <div style={{ marginTop: 18 }}>
+          <NoCinemaSources />
+        </div>
+      )}
+
+      {/* 70/30 非对称探索区：左侧 4×2 精选推荐网格 + 右侧多 Tab 影视榜单（与番剧/漫画首页完全统一） */}
+      {(tmdb || douban) && (
+        <section className="home-split-grid" style={{ marginTop: 30 }}>
+          <div className="home-split-main">
+            <div className="section-head">
+              <h2>精选推荐</h2>
+              <SegmentedTabs
+                layoutId="cinema-rec-type"
+                size="sm"
+                tone="crimson"
+                ariaLabel="精选类型"
+                value={recType}
+                onChange={setRecType}
+                items={[
+                  { value: 'movie', label: '电影' },
+                  { value: 'tv', label: '剧集' },
+                ]}
+              />
+            </div>
+
+            {featuredReq.loading ? (
+              <div className="card-grid card-grid-4">
+                {Array.from({ length: 8 }).map((_, i) => (
+                  <div key={i}>
+                    <div className="skeleton-box card-skeleton-cover" />
+                    <div className="skeleton-box card-skeleton-line" />
+                    <div className="skeleton-box card-skeleton-line short" />
+                  </div>
+                ))}
+              </div>
+            ) : featuredReq.failed ? (
+              <CinemaError label="精选推荐暂时不可用" retry={featuredReq.retry} />
+            ) : featuredItems.length > 0 ? (
+              <div className="card-grid card-grid-4">
+                {featuredItems.map(item => (
+                  <CinemaCard
+                    key={workKey(item)}
+                    item={item}
+                    genres={genres}
+                    mediaType={recType}
+                  />
+                ))}
+              </div>
+            ) : (
+              <p className="muted">暂无推荐内容。</p>
+            )}
+          </div>
+
+          <aside className="card home-rank-card">
+            <div className="home-rank-head">
+              <h2>影视榜单</h2>
+              <SegmentedTabs
+                layoutId="cinema-rank-tabs"
+                size="sm"
+                tone="crimson"
+                ariaLabel="影视榜单切换"
+                value={rankTab}
+                onChange={setRankTab}
+                items={rankTabs}
+              />
+            </div>
+
+            {rankItems.length > 0 ? (
+              <ol className="home-rank-list">
+                {rankItems.slice(0, 9).map((it, i) => {
+                  const sub = 'genreIds' in it
+                    ? [it.year, it.genreIds.map(id => genres.find(g => g.id === id)?.name).filter(Boolean).slice(0, 2).join(' / ')].filter(Boolean).join(' · ')
+                    : 'episodesInfo' in it
+                      ? (it.episodesInfo || '豆瓣高分')
+                      : [it.year, it.remarks].filter(Boolean).join(' · ')
+                  const rate = 'rate' in it && it.rate ? it.rate : ''
+                  return (
+                    <li key={workKey(it)}>
+                      <Link to={detailUrl(it, !tmdb && rankTab === 'top_rated' ? 'tv' : 'movie')} className="home-rank-row">
+                        <span className={'rank-no tabular-nums' + (i < 3 ? ' top' : '')}>
+                          {String(i + 1).padStart(2, '0')}
+                        </span>
+                        <span className="home-rank-thumb"><CoverImage src={poster(it)} alt="" /></span>
+                        <span className="home-rank-info">
+                          <span className="home-rank-title">{it.title}</span>
+                          <span className="muted">{sub || '热映影视'}</span>
+                        </span>
+                        {rate && <span className="home-rank-metric tabular-nums">★ {rate}</span>}
+                      </Link>
+                    </li>
+                  )
+                })}
+              </ol>
+            ) : (
+              <p className="muted" style={{ padding: '16px 4px', margin: 0 }}>正在加载榜单…</p>
+            )}
+
+            <Link to="/index?kind=cinema" className="home-rank-foot-link">
+              查看完整影视索引 →
+            </Link>
+          </aside>
+        </section>
+      )}
+
+      {/* 近期热映 / 口碑佳片（与首页「完结补番精选」统一横滑节奏） */}
+      {(tmdb || douban) && (
+        <section style={{ marginTop: 30 }}>
+          <div className="section-head">
+            <h2>{tmdb ? '近期热映' : '豆瓣口碑佳片'}</h2>
+            <Link
+              to={tmdb ? '/index?kind=cinema&channel=tmdb&feed=now_playing' : '/index?kind=cinema&channel=douban&sort=rank'}
+              className="muted"
+            >
+              全部影视 →
+            </Link>
+          </div>
+          {recent.loading ? (
+            <CinemaPosterSkeleton count={7} />
+          ) : recent.failed ? (
+            <CinemaError label="近期热映暂时不可用" retry={recent.retry} />
+          ) : recentItems.length > 0 ? (
+            <CarouselRail ariaLabel={tmdb ? '近期热映' : '豆瓣口碑佳片'}>
+              {recentItems.map(item => (
+                <CinemaCard
+                  key={workKey(item)}
+                  item={item}
+                  genres={genres}
+                />
+              ))}
+            </CarouselRail>
+          ) : (
+            <p className="muted">暂无内容。</p>
+          )}
+        </section>
+      )}
+
+      {/* 最近更新（片源实时更新，满宽 7 列网格，与首页「最近更新」完全一致） */}
+      {hasSources && (
+        <section style={{ marginTop: 30 }}>
+          <div className="section-head">
+            <h2>最近更新</h2>
+            <div className="row-inline">
+              {sources.data?.length ? (
+                <CinemaSourcePicker sources={sources.data} value={sourceKey} onChange={setSource} />
+              ) : null}
+              <Link to="/index?kind=cinema&channel=latest" className="muted">全部片源 →</Link>
+            </div>
+          </div>
+          {sources.failed ? (
+            <CinemaError label="暂时无法加载片源" retry={sources.retry} />
+          ) : sources.loading || latest.loading ? (
+            <CinemaPosterSkeleton count={14} />
+          ) : latest.failed ? (
+            <CinemaError label="最近更新暂时不可用" retry={latest.retry} />
+          ) : latestItems.length > 0 ? (
+            <div className="card-grid">
+              {latestItems.map(item => (
+                <CinemaCard key={workKey(item)} item={item} />
+              ))}
+            </div>
+          ) : (
+            <p className="muted">暂无更新内容。</p>
+          )}
+        </section>
+      )}
+
+      {/* 热门题材探索（与首页、漫画页底部探索卡完全一致） */}
+      {(exploreGenres.length > 0 || (!tmdb && douban)) && (
+        <section className="card home-explore-card" style={{ marginTop: 32 }}>
+          <div className="section-head" style={{ marginBottom: 10 }}>
+            <h2>热门题材探索</h2>
+            <div className="row-inline">
+              <Link to={tmdb ? '/index?kind=cinema&channel=tmdb&feed=top_rated' : '/index?kind=cinema&channel=douban&sort=rank'}
+                    className="muted">
+                高分影视 →
+              </Link>
+              <Link to="/index?kind=cinema" className="muted">影视索引 →</Link>
+            </div>
+          </div>
+          <div className="explore-tags">
+            {tmdb ? exploreGenres.map(g => (
+              <Link
+                key={g.id}
+                to={`/index?kind=cinema&channel=tmdb&feed=discover&genre=${g.id}`}
+                className="explore-tag-pill"
+              >
+                <span>{g.name}</span>
+              </Link>
+            )) : exploreDoubanTags.map(tag => (
+              <Link
+                key={tag}
+                to={`/index?kind=cinema&channel=douban&tag=${encodeURIComponent(tag)}`}
+                className="explore-tag-pill"
+              >
+                <span>{tag}</span>
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
+    </>
+  )
+}
+
+/** 影视首屏 Hero：直接复用全站 .hero-slide + .hero-thumbs 视觉体系，宽屏剧照优先，竖海报自动降级。 */
+function CinemaHero({ items, genres }: {
+  items: HeroSlide[]
+  genres: TmdbGenre[]
+}) {
+  const [idx, setIdx] = useState(0)
+  const [hovered, setHovered] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const [failed, setFailed] = useState<string[]>([])
+
+  const current = idx % items.length
+  const { item, type } = items[current]
+  const href = detailUrl(item, type)
+  const backdrop = 'backdropProxyUrl' in item ? item.backdropProxyUrl : ''
+  const hasBanner = Boolean(backdrop && !failed.includes(backdrop))
+  const coverSrc = poster(item)
+  const originalTitle = 'originalTitle' in item && item.originalTitle !== item.title ? item.originalTitle : ''
+  const genreLabels = 'genreIds' in item
+    ? item.genreIds.map(id => genres.find(g => g.id === id)?.name).filter(Boolean).slice(0, 3)
+    : []
+  const rating = 'rate' in item && item.rate ? item.rate : ''
+  const year = 'year' in item && item.year ? item.year : ''
+  const overview = 'overview' in item ? item.overview : ''
+
+  useEffect(() => {
+    if (hovered || focused || items.length < 2 || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const timer = window.setInterval(() => setIdx(i => (i + 1) % items.length), 7000)
+    return () => window.clearInterval(timer)
+  }, [items.length, hovered, focused])
+
+  return (
+    <section
+      className={'hero-slide cinema-hero-slide' + (hasBanner ? ' has-banner' : ' has-poster')}
+      aria-label="精选推荐"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={e => setFocused(e.currentTarget.contains(e.relatedTarget))}
+    >
+      {hasBanner ? (
+        <>
+          <div
+            key={backdrop}
+            className="hero-bg is-landscape"
+            style={{ backgroundImage: `url("${backdrop}")` }}
+          />
+          <img
+            src={backdrop}
+            alt=""
+            style={{ display: 'none' }}
+            onError={() => setFailed(prev => (prev.includes(backdrop) ? prev : [...prev, backdrop]))}
+          />
+        </>
+      ) : (
+        <>
+          {coverSrc && (
+            <div
+              key={workKey(item)}
+              className="hero-bg is-ambient"
+              style={{ backgroundImage: `url("${coverSrc}")` }}
+            />
+          )}
+          <Link to={href} className="hero-poster-showcase" aria-label={`查看《${item.title}》详情`}>
+            <CoverImage src={coverSrc} alt={item.title} loading="eager" fetchPriority="high" />
+          </Link>
+        </>
+      )}
+
+      <div className="hero-shade" />
+
+      <div className="hero-content">
+        <div className="hero-badges">
+          <span className="hb hb-cinema">本周精选</span>
+          {year && <span className="hb hb-on">{year}</span>}
+          {genreLabels[0] && <span className="hb hb-on">{genreLabels[0]}</span>}
+        </div>
+        <h1><Link to={href}>{item.title}</Link></h1>
+        {originalTitle && <p className="hero-sub">{originalTitle}</p>}
+        <div className="hero-meta tabular-nums">
+          {rating && <span className="star">★ {rating}</span>}
+          {genreLabels.length > 0 && <span>{genreLabels.join(' · ')}</span>}
+          {'typeName' in item && item.typeName && <span>{item.typeName}</span>}
+          {'remarks' in item && item.remarks && <span>{item.remarks}</span>}
+          {'episodesInfo' in item && item.episodesInfo && <span>{item.episodesInfo}</span>}
+        </div>
+        {overview && <p className="hero-desc">{overview}</p>}
+        <div className="hero-actions">
+          <Link className="pill hero-play" to={detailPlayUrl(item, type)}>
+            <PlayIcon size={15} />
+            立即播放
+          </Link>
+          <Link className="pill hero-sub-btn" to={href}>
+            <InfoIcon size={15} />
+            查看详情
+          </Link>
+        </div>
+      </div>
+
+      {items.length > 1 && (
+        <div className="hero-thumbs">
+          {items.map(({ item: slide, type: slideType }, i) => {
+            const thumbSrc = ('backdropProxyUrl' in slide && slide.backdropProxyUrl) || poster(slide)
+            return (
+              <button
+                type="button"
+                key={slideType + workKey(slide)}
+                className={'hero-thumb' + (i === current ? ' on' : '')}
+                onClick={() => setIdx(i)}
+                title={slide.title}
+              >
+                <CoverImage src={thumbSrc} alt={slide.title} loading="eager" />
+                <span className="hero-thumb-title">{slide.title}</span>
+              </button>
+            )
+          })}
+        </div>
+      )}
+    </section>
   )
 }

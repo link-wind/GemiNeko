@@ -1109,6 +1109,10 @@ button.ui-seg-tab.is-active:hover:not(:disabled) {
   background: var(--rose);
   box-shadow: 0 3px 10px color-mix(in srgb, var(--rose) 32%, transparent);
 }
+.ui-seg-tabs.is-crimson .ui-seg-pill {
+  background: var(--cinema);
+  box-shadow: 0 3px 10px var(--cinema-border);
+}
 .ui-seg-tabs.is-neutral .ui-seg-pill {
   background: var(--card);
   border: 1px solid var(--border);

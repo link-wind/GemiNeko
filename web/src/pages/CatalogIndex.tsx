@@ -1,4 +1,4 @@
-import { BookOpen, Film, LayoutGrid, List } from 'lucide-react'
+import { BookOpen, Clapperboard, Film, LayoutGrid, List } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
@@ -11,8 +11,9 @@ import { hdCover } from '../externalManga'
 import { cleanMangaRemarks, cleanSubtitle, formatStatusLabel } from '../lib/mediaFormat'
 import { useCatalogFavorites } from '../useCatalogFavorites'
 import { mangaFavKey, useMangaFavorites } from '../useMangaFavorites'
+import CinemaIndexPanel from './CinemaIndexPanel'
 
-type IndexKind = 'anime' | 'manga'
+type IndexKind = 'anime' | 'cinema' | 'manga'
 type ViewMode = 'grid' | 'list'
 type IndexSort = 'recommended' | 'rating' | 'updated'
 
@@ -45,39 +46,50 @@ function normalizeSort(raw: string | null): IndexSort {
   return 'recommended'
 }
 
-/** 统一内容索引页：支持「番剧 / 漫画」一键切换 + 地区/题材/状态/年份筛选 + 推荐/评分/更新排序。 */
+/** 统一内容索引页：支持「番剧 / 影视 / 漫画」一键切换 + 地区/题材/状态/年份筛选 + 推荐/评分/更新排序。 */
 export default function CatalogIndex() {
   const [params, setParams] = useSearchParams()
-  const kind: IndexKind = params.get('kind') === 'manga' ? 'manga' : 'anime'
-  const [viewMode, setViewMode] = useState<ViewMode>(
+  const rawKind = params.get('kind')
+  const kind: IndexKind = rawKind === 'manga' || rawKind === 'cinema' ? rawKind : 'anime'
+  const [preferredView, setViewMode] = useState<ViewMode>(
     () => (localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'grid')
   )
+
+  const requestedView = params.get('view')
+  const viewMode = requestedView === 'list' || requestedView === 'grid' ? requestedView : preferredView
 
   function switchKind(nextKind: IndexKind) {
     if (nextKind === kind) return
     const next = new URLSearchParams()
-    if (nextKind === 'manga') next.set('kind', 'manga')
+    if (nextKind !== 'anime') next.set('kind', nextKind)
+    if (nextKind === 'cinema') next.set('view', viewMode)
     setParams(next)
   }
 
   function switchView(next: ViewMode) {
+    if (kind === 'cinema' || requestedView) {
+      const updated = new URLSearchParams(params)
+      updated.set('view', next)
+      setParams(updated)
+    }
     setViewMode(next)
     localStorage.setItem(VIEW_KEY, next)
   }
 
   return (
-    <main className={'watch-page index-page' + (kind === 'manga' ? ' is-manga' : '')}>
+    <main className={`watch-page index-page is-${kind}`}>
       <div className="index-top-bar">
         <div className="row-inline" style={{ gap: 16 }}>
           <h1 style={{ margin: 0, fontSize: 24 }}>索引</h1>
           <SegmentedTabs
             layoutId="index-kind-tabs"
-            tone={kind === 'manga' ? 'rose' : 'cyan'}
+            tone={kind === 'manga' ? 'rose' : kind === 'cinema' ? 'crimson' : 'cyan'}
             ariaLabel="索引类型切换"
             value={kind}
             onChange={switchKind}
             items={[
               { value: 'anime', label: '番剧', icon: <Film size={14} /> },
+              { value: 'cinema', label: '影视', icon: <Clapperboard size={14} /> },
               { value: 'manga', label: '漫画', icon: <BookOpen size={14} /> },
             ]}
           />
@@ -97,9 +109,9 @@ export default function CatalogIndex() {
         />
       </div>
 
-      {kind === 'manga'
-        ? <MangaIndexPanel viewMode={viewMode} />
-        : <AnimeIndexPanel viewMode={viewMode} />}
+      {kind === 'anime' && <AnimeIndexPanel viewMode={viewMode} />}
+      {kind === 'cinema' && <CinemaIndexPanel viewMode={viewMode} />}
+      {kind === 'manga' && <MangaIndexPanel viewMode={viewMode} />}
     </main>
   )
 }

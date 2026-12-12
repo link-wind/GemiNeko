@@ -36,6 +36,7 @@ const BrowseWatch = lazy(() => import('./pages/BrowseWatch'))
 const TopRanking = lazy(() => import('./pages/TopRanking'))
 const About = lazy(() => import('./pages/About'))
 const Cinema = lazy(() => import('./pages/Cinema'))
+const CinemaDetail = lazy(() => import('./pages/CinemaDetail'))
 const CinemaPlay = lazy(() => import('./pages/CinemaPlay'))
 
 const NAV_ENTRIES = [
@@ -61,7 +62,7 @@ const PAGE_TITLES: Array<[RegExp, string]> = [
 ]
 
 /** 这些动态详情/播放/阅读/榜单路由由页面组件自行设置作品名称标题，App 不再在父级 effect 覆盖。 */
-const SELF_TITLED_ROUTES = /^\/(catalog|browse|watch|works|manga\/|manga-ext|read\/|top\/|cinema\/play)/
+const SELF_TITLED_ROUTES = /^\/(catalog|browse|watch|works|manga\/|manga-ext|read\/|top\/|cinema\/(play|detail))/
 
 function currentTheme(): 'dark' | 'light' {
   return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
@@ -220,6 +221,10 @@ export default function App() {
       document.title = pageTitle(titleFromQuery)
       return
     }
+    if (location.pathname === '/index' && searchParams.get('kind') === 'cinema') {
+      document.title = pageTitle('电影与剧集索引')
+      return
+    }
     if (location.pathname === '/index' && searchParams.get('kind') === 'manga') {
       document.title = pageTitle('高分漫画索引与评分排行')
       return
@@ -248,6 +253,7 @@ export default function App() {
           {/* 公开内容：访客与登录用户都可访问（访客只看 PUBLIC+PUBLISHED） */}
           <Route path="/" element={<Home />} />
           <Route path="/cinema" element={<Cinema />} />
+          <Route path="/cinema/detail" element={<CinemaDetail />} />
           <Route path="/cinema/play" element={<CinemaPlay />} />
           <Route path="/index" element={<CatalogIndex />} />
           <Route path="/anime" element={<LegacyAnimeRedirect />} />

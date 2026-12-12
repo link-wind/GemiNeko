@@ -1,6 +1,7 @@
 import {
-  AlertTriangle, ArrowDownUp, Bookmark, CheckCircle2, ExternalLink, Film,
-  RefreshCw, Server, ShieldCheck, Sparkles,
+  AlertTriangle, ArrowLeft, ArrowRight, ArrowUpDown, ChevronDown, ChevronUp,
+  ExternalLink, Film, Lightbulb, Radio, RectangleHorizontal, RefreshCw,
+  Server, Share2, ShieldCheck, Sparkles,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -15,63 +16,24 @@ import {
   type CinemaVodDetail,
 } from '../api'
 import { useAuth } from '../auth'
-import CoverImage from '../components/CoverImage'
+import { CheckCircleIcon, HeartIcon } from '../components/Icons'
 import Player from '../components/Player'
 import { useToast } from '../components/Toast'
 import EmptyState from '../components/ui/EmptyState'
 import Switch from '../components/ui/Switch'
 import { pageTitle } from '../lib/brand'
+import { detailUrlFromSource, useCinemaSearchStream } from '../lib/cinema'
+import { latestProgress, saveLocalProgress } from '../lib/cinemaProgress'
 
-const PROGRESS_STORAGE_KEY = 'ms-cinema-progress:v1'
 const AD_FILTER_STORAGE_KEY = 'ms-cinema-adfilter'
-const MAX_PROGRESS_ENTRIES = 100
-const EP_CHUNK_SIZE = 50
+const EP_CHUNK_SIZE = 20
 const SERVER_SYNC_INTERVAL_MS = 8000
 
-interface LocalProgressEntry {
-  key: string
-  sourceKey: string
-  vodId: string
-  title: string
-  lineIndex: number
-  ordinal: number
-  positionMs: number
-  updatedAt: number
-}
-
-function readLocalProgressMap(): Record<string, LocalProgressEntry> {
-  try {
-    const raw = localStorage.getItem(PROGRESS_STORAGE_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw)
-    return parsed && typeof parsed === 'object' ? parsed : {}
-  } catch {
-    return {}
-  }
-}
-
-function loadLocalProgress(sourceKey: string, vodId: string): LocalProgressEntry | null {
-  const map = readLocalProgressMap()
-  const entry = map[`${sourceKey}:${vodId}`]
-  if (!entry || typeof entry !== 'object') return null
-  return entry
-}
-
-function saveLocalProgress(entry: LocalProgressEntry): void {
-  try {
-    const map = readLocalProgressMap()
-    map[entry.key] = entry
-    const keys = Object.keys(map)
-    if (keys.length > MAX_PROGRESS_ENTRIES) {
-      keys
-        .sort((a, b) => (map[a]?.updatedAt ?? 0) - (map[b]?.updatedAt ?? 0))
-        .slice(0, keys.length - MAX_PROGRESS_ENTRIES)
-        .forEach(k => { delete map[k] })
-    }
-    localStorage.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(map))
-  } catch {
-    // 无痕或受限环境下忽略本地进度写入
-  }
+function cleanEpSub(ep: CinemaPlayEpisode): string {
+  const raw = (ep.title ?? '').trim()
+  if (!raw) return ''
+  if (/^(?:第?\s*0*\d+\s*[集话話回期]?|ep\.?\s*0*\d+)$/i.test(raw)) return ''
+  return raw
 }
 
 /** 影视多源聚合播放页：复用全站 <Player />，支持去广告清单代理、登录态云端收藏/进度同步与无感换源。 */
@@ -85,6 +47,9 @@ export default function CinemaPlay() {
   const vodId = (params.get('id') ?? '').trim()
   const queryTitle = (params.get('q') ?? '').trim()
   const urlEpParam = (params.get('ep') ?? '').trim()
+
+  const urlLineParam = params.get('line') ?? ''
+  const requestedLine = /^\d+$/.test(urlLineParam) ? Number(urlLineParam) : -1
 
   const [detail, setDetail] = useState<CinemaVodDetail | null>(null)
   const [loading, setLoading] = useState(true)
@@ -110,16 +75,11 @@ export default function CinemaPlay() {
   const [widescreen, setWidescreen] = useState(false)
   const [lightsOff, setLightsOff] = useState(false)
   const [reverseOrder, setReverseOrder] = useState(false)
+  const [expandSummary, setExpandSummary] = useState(false)
   const [autoNext, setAutoNext] = useState(() => {
     try { return localStorage.getItem('ms-autoplay') !== 'off' } catch { return true }
   })
   const [chunkIndex, setChunkIndex] = useState(0)
-
-  // 同片多源聚合候选列表（StrictMode 安全，无静态锁死）
-  const [siblings, setSiblings] = useState<CinemaSearchHit[]>([])
-  const [siblingsLoading, setSiblingsLoading] = useState(false)
-  const [siblingsError, setSiblingsError] = useState('')
-  const [siblingsTick, setSiblingsTick] = useState(0)
 
   // 切源保留的集序与播放位置；实时播放进度、服务端版本号与当前激活集标识
   const pendingSwitchRef = useRef<{ ordinal: number; resumeMs: number } | null>(null)
@@ -127,7 +87,7 @@ export default function CinemaPlay() {
   const currentDurMsRef = useRef<number | null>(null)
   const activePlayKeyRef = useRef('')
   const detailSeqRef = useRef(0)
-  const siblingSeqRef = useRef(0)
+  const activeEpBtnRef = useRef<HTMLButtonElement>(null)
   const serverVersionRef = useRef(0)
   const serverProgressKeyRef = useRef('')
   const lastServerSyncAtRef = useRef(0)
@@ -137,11 +97,15 @@ export default function CinemaPlay() {
     payload: Omit<import('../api').CinemaProgressSaveInput, 'expectedVersion'>
   } | null>(null)
   const appliedUrlEpRef = useRef('')
+  const appliedUrlLineRef = useRef(-1)
   const latestUnmountSnapRef = useRef<{
     detail: CinemaVodDetail
     lineIndex: number
     ep: CinemaPlayEpisode
   } | null>(null)
+
+  // 从详情页底部选集进入时，播放器应立即可见。
+  useEffect(() => { window.scrollTo(0, 0) }, [])
 
   // 同步文档标题兜底（缺参/加载态）
   useEffect(() => {
@@ -195,6 +159,7 @@ export default function CinemaPlay() {
     serverProgressKeyRef.current = `${sourceKey}:${vodId}`
     pendingSyncRef.current = null
     appliedUrlEpRef.current = urlEpParam
+    appliedUrlLineRef.current = requestedLine
     lastServerSyncAtRef.current = 0
     currentDurMsRef.current = null
 
@@ -214,25 +179,13 @@ export default function CinemaPlay() {
 
         const pending = pendingSwitchRef.current
         pendingSwitchRef.current = null
-        const localSaved = loadLocalProgress(sourceKey, vodId)
-        const serverTs = serverSnap?.updatedAt ? Date.parse(serverSnap.updatedAt) : 0
-        const preferServer = serverSnap != null
-          && (!localSaved || (Number.isFinite(serverTs) && serverTs >= (localSaved.updatedAt ?? 0)))
-
-        const saved = preferServer && serverSnap
-          ? {
-            lineIndex: serverSnap.lineIndex,
-            ordinal: serverSnap.ordinal,
-            positionMs: serverSnap.positionMs,
-          }
-          : localSaved
-
+        const saved = latestProgress(sourceKey, vodId, serverSnap)
         const urlEp = Number.parseInt(urlEpParam, 10)
         const savedLineValid = saved != null
           && Number.isInteger(saved.lineIndex)
           && saved.lineIndex >= 0
           && saved.lineIndex < d.playLines.length
-        const targetLineIdx = savedLineValid ? saved.lineIndex : 0
+        const targetLineIdx = d.playLines[requestedLine] ? requestedLine : savedLineValid ? saved.lineIndex : 0
         const chosenLine = d.playLines[targetLineIdx] ?? d.playLines[0]
         const eps = chosenLine?.episodes ?? []
 
@@ -251,7 +204,7 @@ export default function CinemaPlay() {
         } else if (saved && eps.length > 0) {
           const byOrd = eps.findIndex(e => e.ordinal === saved.ordinal)
           nextEpIdx = byOrd >= 0 ? byOrd : 0
-          nextResume = Number.isFinite(saved.positionMs) ? Math.max(0, saved.positionMs) : 0
+          nextResume = byOrd >= 0 && Number.isFinite(saved.positionMs) ? Math.max(0, saved.positionMs) : 0
         }
 
         setLineIndex(targetLineIdx)
@@ -275,54 +228,36 @@ export default function CinemaPlay() {
     }
   }, [authLoading, sourceKey, vodId, reloadTick, meId])
 
-  // 仅在 URL ?ep= 实际发生外部变化时同步切集，绝不因 epIndex 变化反向弹回旧集
+  // URL 采用从零开始的线路索引和片源原始集序。内部切集/切线时已同步标识，不重置续播位置。
   useEffect(() => {
-    if (!detail || !urlEpParam || urlEpParam === appliedUrlEpRef.current) return
+    if (!detail || detail.sourceKey !== sourceKey || detail.vodId !== vodId) return
+    if (urlEpParam === appliedUrlEpRef.current && requestedLine === appliedUrlLineRef.current) return
     appliedUrlEpRef.current = urlEpParam
-    const targetOrd = Number.parseInt(urlEpParam, 10)
-    if (!Number.isFinite(targetOrd) || targetOrd <= 0) return
-    const eps = (detail.playLines[lineIndex] ?? detail.playLines[0])?.episodes ?? []
-    const byOrd = eps.findIndex(e => e.ordinal === targetOrd)
-    if (byOrd >= 0) {
-      setEpIndex(byOrd)
-      setResumeMs(0)
-      currentPosMsRef.current = 0
-      setFatalError(false)
-      setProxyFallbackDirect(false)
-      setChunkIndex(Math.floor(byOrd / EP_CHUNK_SIZE))
-    }
-  }, [urlEpParam, detail, lineIndex])
+    appliedUrlLineRef.current = requestedLine
+    const nextLine = detail.playLines[requestedLine] ? requestedLine : lineIndex
+    const ordinal = Number(urlEpParam) || detail.playLines[lineIndex]?.episodes[epIndex]?.ordinal
+    const idx = detail.playLines[nextLine]?.episodes.findIndex(e => e.ordinal === ordinal) ?? -1
+    if (idx < 0 && nextLine === lineIndex) return
+    setLineIndex(nextLine)
+    setEpIndex(Math.max(0, idx))
+    setResumeMs(0)
+    currentPosMsRef.current = 0
+    currentDurMsRef.current = null
+    setFatalError(false)
+    setProxyFallbackDirect(false)
+    setChunkIndex(Math.floor(Math.max(0, idx) / EP_CHUNK_SIZE))
+  }, [sourceKey, vodId, urlEpParam, requestedLine, detail, lineIndex, epIndex])
 
-  // 并行搜索同名兄弟片源：基于递增序列号，完全兼容 React StrictMode 双挂载并支持失败重试
+  // SSE 流式聚合同名备选片源：复用后端单源缓存，详情页进入毫秒级秒出，冷搜 ~300ms 首条即出。
   const effectiveSearchTitle = (detail?.title || queryTitle).trim()
-  useEffect(() => {
-    const seq = ++siblingSeqRef.current
-    if (!effectiveSearchTitle) {
-      setSiblings([])
-      setSiblingsLoading(false)
-      setSiblingsError('')
-      return
-    }
-    setSiblingsLoading(true)
-    setSiblingsError('')
-    cinemaApi.search(effectiveSearchTitle)
-      .then(res => {
-        if (seq !== siblingSeqRef.current) return
-        setSiblings(res.items)
-      })
-      .catch(e => {
-        if (seq !== siblingSeqRef.current) return
-        setSiblings([])
-        setSiblingsError(e instanceof ApiError ? e.message : '备选片源聚合失败')
-      })
-      .finally(() => {
-        if (seq === siblingSeqRef.current) setSiblingsLoading(false)
-      })
-
-    return () => {
-      siblingSeqRef.current++
-    }
-  }, [effectiveSearchTitle, siblingsTick])
+  const siblingsStream = useCinemaSearchStream(effectiveSearchTitle || null)
+  const siblings = siblingsStream.items
+  const siblingsLoading = siblingsStream.streaming
+  const siblingsError = siblingsStream.failed
+    ? '备选片源聚合失败，请点击重试。'
+    : siblingsStream.interrupted && !siblings.length
+      ? '备选片源连接中断，请点击重试。'
+      : ''
 
   const effectiveLineIdx = detail && lineIndex >= 0 && lineIndex < detail.playLines.length ? lineIndex : 0
   const currentLine: CinemaPlayLine | null = detail?.playLines[effectiveLineIdx] ?? null
@@ -434,6 +369,9 @@ export default function CinemaPlay() {
       lineIndex: targetLineIdx,
       ordinal: targetEp.ordinal,
       positionMs: Math.max(0, Math.floor(posMs)),
+      coverUrl: targetDetail.cover,
+      episodeLabel: targetEp.title,
+      durationMs: durMs,
       updatedAt: Date.now(),
     })
     const lineName = targetDetail.playLines[targetLineIdx]?.name ?? null
@@ -572,7 +510,17 @@ export default function CinemaPlay() {
     setFatalError(false)
     setProxyFallbackDirect(false)
     setChunkIndex(Math.floor(nextIdx / EP_CHUNK_SIZE))
-  }, [detail, currentEpisode, effectiveEpIdx, persistProgressFor])
+    if (urlLineParam || urlEpParam) {
+      const next = new URLSearchParams(params)
+      next.set('line', String(nextLineIdx))
+      appliedUrlLineRef.current = nextLineIdx
+      if (urlEpParam && nextEp) {
+        next.set('ep', String(nextEp.ordinal))
+        appliedUrlEpRef.current = String(nextEp.ordinal)
+      }
+      setParams(next, { replace: true })
+    }
+  }, [detail, currentEpisode, effectiveEpIdx, persistProgressFor, params, setParams, urlEpParam, urlLineParam])
 
   const switchSource = useCallback((hit: CinemaSearchHit) => {
     if (hit.sourceKey === sourceKey && hit.vodId === vodId) return
@@ -621,15 +569,50 @@ export default function CinemaPlay() {
     }
   }, [autoNext, epIndex, episodes.length, selectEpisode])
 
-  const chunkCount = Math.max(1, Math.ceil(episodes.length / EP_CHUNK_SIZE))
-  const visibleEpisodes = useMemo(() => {
-    const start = chunkIndex * EP_CHUNK_SIZE
-    const slice = episodes.slice(start, start + EP_CHUNK_SIZE).map((ep, offset) => ({
-      ep,
-      idx: start + offset,
-    }))
-    return reverseOrder ? [...slice].reverse() : slice
-  }, [episodes, chunkIndex, reverseOrder])
+  const orderedEpisodes = useMemo(() => {
+    const indexed = episodes.map((ep, idx) => ({ ep, idx }))
+    return reverseOrder ? indexed.reverse() : indexed
+  }, [episodes, reverseOrder])
+
+  const needsChunks = orderedEpisodes.length > EP_CHUNK_SIZE
+  const chunks = useMemo(() => {
+    if (!needsChunks) return []
+    const out: { label: string; items: { ep: CinemaPlayEpisode; idx: number }[] }[] = []
+    for (let i = 0; i < orderedEpisodes.length; i += EP_CHUNK_SIZE) {
+      const slice = orderedEpisodes.slice(i, i + EP_CHUNK_SIZE)
+      const firstNo = String(slice[0].ep.ordinal).padStart(2, '0')
+      const lastNo = String(slice[slice.length - 1].ep.ordinal).padStart(2, '0')
+      out.push({ label: `${firstNo}–${lastNo}`, items: slice })
+    }
+    return out
+  }, [orderedEpisodes, needsChunks])
+
+  const safeChunkIndex = needsChunks ? Math.min(chunkIndex, Math.max(0, chunks.length - 1)) : 0
+  const visibleEpisodes = needsChunks ? (chunks[safeChunkIndex]?.items ?? orderedEpisodes) : orderedEpisodes
+  const hasManyChunks = chunks.length > 6
+
+  // 切换集数或排序时定位到包含当前集的分段并让高亮剧集在选集盒内居中
+  useEffect(() => {
+    if (!needsChunks) { setChunkIndex(0); return }
+    const pos = orderedEpisodes.findIndex(item => item.idx === effectiveEpIdx)
+    if (pos >= 0) setChunkIndex(Math.floor(pos / EP_CHUNK_SIZE))
+  }, [effectiveEpIdx, needsChunks, orderedEpisodes])
+
+  useEffect(() => {
+    const el = activeEpBtnRef.current
+    if (!el) return
+    const parent = el.parentElement
+    if (!parent) return
+    const targetTop = el.offsetTop - parent.clientHeight / 2 + el.clientHeight / 2
+    parent.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' })
+  }, [effectiveEpIdx, safeChunkIndex])
+
+  const handleShare = useCallback(() => {
+    const url = window.location.href
+    void navigator.clipboard?.writeText(url)
+      .then(() => showToast('已复制当前播放页链接', 'success'))
+      .catch(() => showToast(url, 'info'))
+  }, [showToast])
 
   const playerOverlay = useMemo(() => {
     if (loading) {
@@ -738,7 +721,7 @@ export default function CinemaPlay() {
 
   if (!sourceKey || !vodId) {
     return (
-      <main className="cinema-play-page">
+      <main className="watch-page watch-page-v2 is-cinema">
         <EmptyState
           icon={<Film size={28} />}
           title="缺少影片参数"
@@ -749,219 +732,373 @@ export default function CinemaPlay() {
     )
   }
 
+  const detailHref = detailUrlFromSource(sourceKey, vodId)
+  const displayTitle = detail?.title || queryTitle || '播放中'
+  const epHeading = currentEpisode?.title || (currentEpisode ? `第 ${currentEpisode.ordinal} 集` : '')
+  const hasPrev = effectiveEpIdx > 0
+  const hasNext = effectiveEpIdx + 1 < episodes.length
+  const streamProgressLabel = siblingsLoading && siblingsStream.totalSources > 0
+    ? `${siblingsStream.completedSources}/${siblingsStream.totalSources}`
+    : null
+
   return (
-    <main className="cinema-play-page">
-      <nav className="breadcrumb" aria-label="面包屑" style={{ marginBottom: 12 }}>
-        <Link to="/cinema">影视空间</Link>
-        {effectiveSearchTitle && (
-          <>
-            <span>/</span>
-            <Link to={`/cinema?q=${encodeURIComponent(effectiveSearchTitle)}`}>搜索「{effectiveSearchTitle}」</Link>
-          </>
-        )}
-        <span>/</span>
-        <span className="breadcrumb-cur">{detail?.title || queryTitle || '播放中'}</span>
-      </nav>
+    <main className={'watch-page watch-page-v2 is-cinema' + (lightsOff ? ' is-lights-off' : '')}>
+      {lightsOff && (
+        <div
+          className="watch-lights-backdrop"
+          onClick={() => setLightsOff(false)}
+          aria-label="点击退出关灯模式"
+        />
+      )}
 
-      <div className={'cinema-play-layout' + (widescreen ? ' is-wide' : '')}>
-        <div className="cinema-play-main">
-          <Player
-            key={`${sourceKey}:${vodId}:${lineIndex}:${epIndex}:${useHlsProxy ? 'proxy' : 'direct'}:${playNonce}`}
-            src={playerSrc}
-            kind={playerKind}
-            resumeMs={resumeMs}
-            poster={detail?.cover || null}
-            overlay={playerOverlay}
-            widescreen={widescreen}
-            lightsOff={lightsOff}
-            onToggleWidescreen={() => setWidescreen(v => !v)}
-            onToggleLightsOff={() => setLightsOff(v => !v)}
-            onPrev={epIndex > 0 ? () => selectEpisode(epIndex - 1) : null}
-            onNext={epIndex + 1 < episodes.length ? () => selectEpisode(epIndex + 1) : null}
-            onTimeTick={handleTimeTick}
-            onProgress={handleProgress}
-            onEnded={handleEnded}
-            onFatal={handleFatal}
-          />
+      {/* 顶部双行标题头：与番剧播放页 EpisodePlayerShell 像素级统一 */}
+      <header className="watch-head-v2">
+        <div className="watch-head-row1">
+          <div className="watch-head-title-group">
+            <h1>
+              <Link to={detailHref} className="watch-head-link">{displayTitle}</Link>
+            </h1>
+            {epHeading && <span className="watch-head-ep">{epHeading}</span>}
+            {detail?.typeName && <span className="watch-head-badge is-cyan">{detail.typeName}</span>}
+            {(detail?.remarks || episodes.length > 0) && (
+              <span className="watch-head-badge tabular-nums">
+                {[detail?.remarks, episodes.length > 1 ? `共 ${episodes.length} 集` : ''].filter(Boolean).join(' · ')}
+              </span>
+            )}
+          </div>
+        </div>
 
-          {detail && (
-            <section className="cinema-panel cinema-meta-card">
-              <div className="cinema-meta-poster">
-                <CoverImage src={detail.cover} alt={detail.title} />
-              </div>
-              <div className="cinema-meta-body">
-                <div className="row-between" style={{ gap: 10, flexWrap: 'wrap', alignItems: 'flex-start' }}>
-                  <h1>
-                    {detail.title}
-                    {currentEpisode && (
-                      <span className="muted" style={{ fontSize: 14, fontWeight: 500, marginLeft: 10 }}>
-                        {currentEpisode.title}
-                      </span>
-                    )}
-                  </h1>
-                  <div className="row-inline" style={{ gap: 6, flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      className={'btn mini ' + (favStatus !== 'none' ? 'primary' : 'ghost')}
-                      disabled={favBusy}
-                      onClick={() => void toggleFavorite()}
-                    >
-                      <Bookmark size={13} />
-                      <span>{favStatus !== 'none' ? '已收藏' : '收藏影视'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={'btn mini ' + (favStatus === 'COMPLETED' ? 'primary' : 'ghost')}
-                      disabled={favBusy}
-                      onClick={() => void toggleCompleted()}
-                    >
-                      <CheckCircle2 size={13} />
-                      <span>{favStatus === 'COMPLETED' ? '已看完' : '标为已看完'}</span>
-                    </button>
-                  </div>
-                </div>
-                <div className="cinema-meta-tags">
-                  <span className="cinema-status-pill ok">{detail.sourceName}</span>
-                  {currentLine && <span className="cinema-status-pill unknown">{currentLine.name}</span>}
-                  {useHlsProxy && (
-                    <span className="cinema-status-pill ok" title="仅清洗 .m3u8 广告段，媒体分片直连 CDN">
-                      <ShieldCheck size={12} style={{ verticalAlign: -2, marginRight: 3 }} />
-                      去广告代理
-                    </span>
+        <div className="watch-head-row2">
+          <div className="watch-head-meta">
+            {detail?.sourceName && <span>片源：{detail.sourceName}</span>}
+            {currentLine && <span>线路：{currentLine.name}</span>}
+            {detail?.year && <span className="tabular-nums">{detail.year}</span>}
+            {detail?.area && <span>{detail.area}</span>}
+            {useHlsProxy && (
+              <span className="cinema-head-proxy" title="仅清洗 .m3u8 广告段，媒体分片直连 CDN">
+                <ShieldCheck size={13} />
+                <span>去广告代理</span>
+              </span>
+            )}
+            <Link to={detailHref} className="watch-head-detail-link">影片详情 →</Link>
+          </div>
+        </div>
+      </header>
+
+      {/* 12 列（8:4）影院主网格，支持一键切换宽屏模式 */}
+      <div className={'watch-grid-v2' + (widescreen ? ' is-widescreen' : '')}>
+        {/* 左主栏（8fr） */}
+        <div className="watch-main-v2">
+          <div className="watch-stage-wrap">
+            <Player
+              key={`${sourceKey}:${vodId}:${lineIndex}:${epIndex}:${useHlsProxy ? 'proxy' : 'direct'}:${playNonce}`}
+              src={playerSrc}
+              kind={playerKind}
+              resumeMs={resumeMs}
+              poster={detail?.cover || null}
+              overlay={playerOverlay}
+              widescreen={widescreen}
+              lightsOff={lightsOff}
+              onToggleWidescreen={() => setWidescreen(v => !v)}
+              onToggleLightsOff={() => setLightsOff(v => !v)}
+              onPrev={hasPrev ? () => selectEpisode(effectiveEpIdx - 1) : null}
+              onNext={hasNext ? () => selectEpisode(effectiveEpIdx + 1) : null}
+              onTimeTick={handleTimeTick}
+              onProgress={handleProgress}
+              onEnded={handleEnded}
+              onFatal={handleFatal}
+            />
+
+            {/* 紧贴播放器底部的一体化操控栏（与番剧播放页 .watch-dock 完全一致） */}
+            <div className="watch-dock">
+              <div className="watch-dock-row1">
+                <div className="watch-dock-left">
+                  <button
+                    type="button"
+                    className="watch-dock-btn"
+                    disabled={!hasPrev}
+                    onClick={() => hasPrev && selectEpisode(effectiveEpIdx - 1)}
+                    title="上一集 (Shift+P)"
+                  >
+                    <ArrowLeft size={14} /><span>上一集</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="watch-dock-btn"
+                    disabled={!hasNext}
+                    onClick={() => hasNext && selectEpisode(effectiveEpIdx + 1)}
+                    title="下一集 (Shift+N)"
+                  >
+                    <span>下一集</span><ArrowRight size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="watch-dock-btn"
+                    onClick={() => {
+                      setFatalError(false)
+                      setProxyFallbackDirect(false)
+                      setResumeMs(currentPosMsRef.current)
+                      setPlayNonce(n => n + 1)
+                    }}
+                    title="重新加载当前播放线路"
+                  >
+                    <RefreshCw size={13} /><span>刷新线路</span>
+                  </button>
+                  {currentEpisode?.kind === 'hls' && (
+                    <label className="cinema-dock-switch" title="过滤 .m3u8 插播广告切片">
+                      <Switch
+                        checked={adFilter && !proxyFallbackDirect}
+                        onChange={toggleAdFilter}
+                        label="去广告"
+                        ariaLabel="开启 HLS 去广告清单代理"
+                      />
+                    </label>
                   )}
-                  {detail.year && <span className="cinema-status-pill unknown">{detail.year}</span>}
-                  {detail.area && <span className="cinema-status-pill unknown">{detail.area}</span>}
-                  {detail.typeName && <span className="cinema-status-pill unknown">{detail.typeName}</span>}
-                  {detail.remarks && <span className="cinema-status-pill unknown">{detail.remarks}</span>}
                 </div>
-                {(detail.director || detail.actors) && (
-                  <div className="muted" style={{ fontSize: 12.5 }}>
-                    {detail.director && <span>导演：{detail.director}　</span>}
-                    {detail.actors && <span>主演：{detail.actors}</span>}
-                  </div>
-                )}
-                {detail.summary && <p className="cinema-meta-summary">{detail.summary}</p>}
+
+                <div className="watch-dock-right">
+                  <button
+                    type="button"
+                    className={'watch-dock-btn' + (widescreen ? ' is-on' : '')}
+                    onClick={() => setWidescreen(v => !v)}
+                    aria-pressed={widescreen}
+                    title="宽屏影院模式 (T)"
+                  >
+                    <RectangleHorizontal size={14} /><span>{widescreen ? '退出宽屏' : '宽屏'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={'watch-dock-btn' + (lightsOff ? ' is-on' : '')}
+                    onClick={() => setLightsOff(v => !v)}
+                    aria-pressed={lightsOff}
+                    title="关灯沉浸模式 (L)"
+                  >
+                    <Lightbulb size={14} /><span>{lightsOff ? '开灯' : '关灯'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={'watch-fav-pill' + (favStatus !== 'none' ? ' is-fav' : '')}
+                    disabled={favBusy}
+                    onClick={() => void toggleFavorite()}
+                  >
+                    <HeartIcon size={14} filled={favStatus !== 'none'} />
+                    {favStatus !== 'none' ? '已收藏' : '收藏'}
+                  </button>
+                  <button
+                    type="button"
+                    className={'watch-dock-icon' + (favStatus === 'COMPLETED' ? ' is-done' : '')}
+                    disabled={favBusy}
+                    title={favStatus === 'COMPLETED' ? '已看完（点击改回在看）' : '标记已看完'}
+                    aria-label={favStatus === 'COMPLETED' ? '已看完' : '标记已看完'}
+                    aria-pressed={favStatus === 'COMPLETED'}
+                    onClick={() => void toggleCompleted()}
+                  >
+                    <CheckCircleIcon size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className="watch-dock-icon"
+                    onClick={handleShare}
+                    aria-label="复制播放页链接"
+                    title="复制播放页链接"
+                  >
+                    <Share2 size={14} />
+                  </button>
+                </div>
               </div>
+            </div>
+          </div>
+
+          {/* 左下方卡：剧情简介（与番剧播放页 .watch-synopsis-card 完全一致） */}
+          {detail && (detail.summary || detail.director || detail.actors) && (
+            <section className="watch-synopsis-card">
+              <div className="watch-card-head">
+                <h2>
+                  <span className="space-accent-bar is-cinema" />
+                  剧情简介
+                </h2>
+                <Link to={detailHref} className="watch-card-more">查看完整资料 →</Link>
+              </div>
+              {detail.summary && (
+                <>
+                  <p className={'watch-syn-text' + (expandSummary ? ' is-open' : '')}>{detail.summary}</p>
+                  {detail.summary.length > 140 && (
+                    <div className="watch-syn-foot">
+                      <button type="button" className="watch-ov-more" onClick={() => setExpandSummary(v => !v)}>
+                        {expandSummary ? <>收起简介 <ChevronUp size={13} /></> : <>展开完整简介 <ChevronDown size={13} /></>}
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+              {(detail.director || detail.actors) && (
+                <p className="cinema-credit">
+                  {detail.director && <span>导演：{detail.director}　</span>}
+                  {detail.actors && <span>主演：{detail.actors}</span>}
+                </p>
+              )}
             </section>
           )}
         </div>
 
-        <aside className="cinema-play-side">
+        {/* 右侧 432px 选集、多源切换与资料栏（4fr，与番剧播放页 .watch-side-v2 完全一致） */}
+        <aside className="watch-side-v2">
+          {/* 卡片 1：选集与线路一体化面板 */}
           {detail && (
-            <section className="cinema-panel">
-              <div className="cinema-panel-head">
-                <h2>选集（{episodes.length}）</h2>
-                <div className="row-inline" style={{ gap: 8, flexWrap: 'wrap' }}>
-                  {currentEpisode?.kind === 'hls' && (
-                    <label className="row-inline muted" style={{ gap: 5, fontSize: 12 }} title="过滤 .m3u8 插播广告切片">
-                      <span>去广告</span>
-                      <Switch checked={adFilter && !proxyFallbackDirect} onChange={toggleAdFilter} ariaLabel="开启 HLS 去广告清单代理" />
-                    </label>
-                  )}
-                  <label className="row-inline muted" style={{ gap: 6, fontSize: 12 }}>
-                    <span>连播</span>
-                    <Switch checked={autoNext} onChange={toggleAutoNext} ariaLabel="播完自动下一集" />
-                  </label>
-                  <button
-                    type="button"
-                    className="btn ghost mini"
-                    aria-pressed={reverseOrder}
-                    onClick={() => setReverseOrder(v => !v)}
-                    title="切换正/倒序"
-                  >
-                    <ArrowDownUp size={13} />
-                    <span>{reverseOrder ? '倒序' : '正序'}</span>
+            <section className="watch-ep-dock">
+              <div className="watch-ep-head">
+                <div className="watch-ep-tabs" role="tablist" aria-label="选集列表">
+                  <button type="button" role="tab" aria-selected="true" className="watch-ep-tab is-active">
+                    正片选集 <span className="tabular-nums">({episodes.length})</span>
                   </button>
+                </div>
+                <div className="watch-ep-tools">
+                  <Switch checked={autoNext} onChange={toggleAutoNext} label="连播" ariaLabel="播完自动下一集" />
+                  {episodes.length > 1 && (
+                    <button
+                      type="button"
+                      className="watch-ep-sort-btn"
+                      title={reverseOrder ? '当前倒序，点击切换正序' : '当前正序，点击切换倒序'}
+                      aria-label="切换剧集正倒序"
+                      aria-pressed={reverseOrder}
+                      onClick={() => setReverseOrder(v => !v)}
+                    >
+                      <ArrowUpDown size={14} />
+                    </button>
+                  )}
                 </div>
               </div>
 
-              {detail.playLines.length > 1 && (
-                <div className="cinema-filter-row" style={{ marginBottom: 10 }}>
-                  {detail.playLines.map((line, idx) => (
-                    <button
-                      key={`${line.name}-${idx}`}
-                      type="button"
-                      aria-pressed={idx === lineIndex}
-                      className={'cinema-chip' + (idx === lineIndex ? ' is-active' : '')}
-                      onClick={() => selectLine(idx)}
-                    >
-                      <span>{line.name}</span>
-                      {line.m3u8 && <span className="muted">M3U8</span>}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {chunkCount > 1 && (
-                <div className="cinema-filter-row" style={{ marginBottom: 10 }}>
-                  {Array.from({ length: chunkCount }, (_, c) => {
-                    const start = c * EP_CHUNK_SIZE + 1
-                    const end = Math.min(episodes.length, (c + 1) * EP_CHUNK_SIZE)
-                    return (
+              {needsChunks && (
+                <div className={'watch-chunk-bar' + (hasManyChunks ? ' is-scroll' : '')}>
+                  <div className="watch-chunk-pills">
+                    {chunks.map((c, idx) => (
                       <button
-                        key={c}
+                        key={c.label}
                         type="button"
-                        aria-pressed={c === chunkIndex}
-                        className={'cinema-chip' + (c === chunkIndex ? ' is-active' : '')}
-                        onClick={() => setChunkIndex(c)}
+                        className={'watch-chunk-pill tabular-nums' + (idx === safeChunkIndex ? ' is-active' : '')}
+                        onClick={() => setChunkIndex(idx)}
                       >
-                        {start}-{end}
+                        {c.label}
                       </button>
-                    )
-                  })}
+                    ))}
+                  </div>
+                  {hasManyChunks && (
+                    <select
+                      className="watch-chunk-select tabular-nums"
+                      aria-label="快速跳转集数分段"
+                      value={safeChunkIndex}
+                      onChange={e => setChunkIndex(Number(e.target.value))}
+                    >
+                      {chunks.map((c, idx) => (
+                        <option key={c.label} value={idx}>第 {c.label} 集</option>
+                      ))}
+                    </select>
+                  )}
                 </div>
               )}
 
-              {visibleEpisodes.length > 0 ? (
-                <div className="cinema-ep-grid">
-                  {visibleEpisodes.map(({ ep, idx }) => (
+              <div className="watch-ep-grid-v2">
+                {visibleEpisodes.map(({ ep, idx }) => {
+                  const isActive = idx === effectiveEpIdx
+                  const sub = cleanEpSub(ep)
+                  return (
                     <button
                       key={`${ep.ordinal}-${ep.url}`}
+                      ref={isActive ? activeEpBtnRef : undefined}
                       type="button"
-                      aria-current={idx === epIndex ? 'true' : undefined}
-                      className={'cinema-ep-btn' + (idx === epIndex ? ' is-active' : '')}
+                      aria-current={isActive ? 'true' : undefined}
+                      className={'watch-ep-tile' + (isActive ? ' is-active' : '')}
                       title={`${ep.title}（${ep.kind.toUpperCase()}）`}
                       onClick={() => selectEpisode(idx)}
                     >
-                      {ep.title}
+                      <div className="wet-no-row">
+                        {isActive && (
+                          <span className="watch-eq-bars" aria-hidden="true">
+                            <i /><i /><i />
+                          </span>
+                        )}
+                        <span className="wet-no tabular-nums">{String(ep.ordinal).padStart(2, '0')}</span>
+                      </div>
+                      <span className="wet-sub">{sub || (isActive ? '正在播放' : `第 ${ep.ordinal} 集`)}</span>
                     </button>
-                  ))}
+                  )
+                })}
+                {visibleEpisodes.length === 0 && (
+                  <p className="muted" style={{ gridColumn: '1 / -1', margin: '12px 0' }}>当前线路暂无剧集</p>
+                )}
+              </div>
+
+              {detail.playLines.length > 0 && (
+                <div className="watch-line-footer">
+                  <div className="watch-line-head">
+                    <Radio size={14} className="is-cyan" />
+                    <span>播放线路</span>
+                    <span className="muted tabular-nums" style={{ marginLeft: 'auto', fontSize: 11.5 }}>
+                      共 {detail.playLines.length} 条
+                    </span>
+                  </div>
+                  <div className="watch-line-pills">
+                    {detail.playLines.map((line, idx) => (
+                      <button
+                        key={`${line.name}-${idx}`}
+                        type="button"
+                        aria-pressed={idx === effectiveLineIdx}
+                        className={'watch-line-pill' + (idx === effectiveLineIdx ? ' is-active' : '')}
+                        onClick={() => selectLine(idx)}
+                      >
+                        {line.name || `线路 ${idx + 1}`}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              ) : (
-                <p className="muted" style={{ margin: 0 }}>当前线路无剧集。</p>
               )}
             </section>
           )}
 
-          <section className="cinema-panel">
-            <div className="cinema-panel-head">
-              <h3>
-                <Server size={14} style={{ verticalAlign: -2, marginRight: 6 }} />
-                多源切换（{siblings.length}）
+          {/* 卡片 2：流式多源切换（复用 SSE + 单源缓存，首条毫秒级到达） */}
+          <section className="watch-facts-card">
+            <div className="watch-facts-head">
+              <h3 className="row-inline" style={{ gap: 6 }}>
+                <Server size={14} />
+                <span>多源切换</span>
+                <span className="muted tabular-nums" style={{ fontSize: 12, fontWeight: 500 }}>
+                  {streamProgressLabel ? `(${siblings.length} · ${streamProgressLabel})` : `(${siblings.length})`}
+                </span>
               </h3>
               <button
                 type="button"
-                className="btn ghost mini"
+                className="watch-dock-btn is-sm"
                 disabled={siblingsLoading || !effectiveSearchTitle}
-                onClick={() => setSiblingsTick(t => t + 1)}
+                onClick={siblingsStream.retry}
               >
                 <RefreshCw size={12} className={siblingsLoading ? 'spin' : ''} />
-                <span>{siblingsLoading ? '聚合中…' : '刷新'}</span>
+                <span>{siblingsLoading ? '流式聚合中' : '刷新'}</span>
               </button>
             </div>
+
             {siblingsError ? (
               <div className="cinema-alert" role="alert" style={{ marginBottom: 0 }}>
                 <span>{siblingsError}</span>
-                <button type="button" className="btn ghost mini" onClick={() => setSiblingsTick(t => t + 1)}>重试</button>
+                <button type="button" className="mini" onClick={siblingsStream.retry}>重试</button>
               </div>
-            ) : siblings.length === 0 && !siblingsLoading ? (
+            ) : siblings.length === 0 && siblingsLoading ? (
+              <p className="muted" role="status" style={{ margin: 0, fontSize: 12.5 }}>
+                正在流式匹配可用片源…
+              </p>
+            ) : siblings.length === 0 ? (
               <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>
-                暂无更多同名备选片源，可在影视首页尝试修改关键词搜索。
+                暂无更多同名备选片源，可前往详情页更换关键词搜索。
               </p>
             ) : (
               <div className="cinema-source-list">
                 {siblings.map(hit => {
                   const isCur = hit.sourceKey === sourceKey && hit.vodId === vodId
+                  const sub = [
+                    hit.remarks,
+                    hit.episodeCount > 0 ? `${hit.episodeCount} 集` : '',
+                    hit.hasM3u8 ? '直连' : '',
+                  ].filter(Boolean).join(' · ')
                   return (
                     <button
                       key={`${hit.sourceKey}:${hit.vodId}`}
@@ -979,18 +1116,55 @@ export default function CinemaPlay() {
                             </span>
                           )}
                         </div>
-                        <div className="cinema-source-item-sub">
-                          {[hit.remarks, hit.episodeCount > 0 ? `${hit.episodeCount}集` : '', `${hit.latencyMs}ms`]
-                            .filter(Boolean).join(' · ')}
-                        </div>
+                        {sub && <div className="cinema-source-item-sub">{sub}</div>}
                       </div>
-                      {hit.hasM3u8 && <span className="cinema-status-pill ok">M3U8</span>}
+                      {isCur && <span className="watch-facts-type">当前</span>}
                     </button>
                   )
                 })}
               </div>
             )}
           </section>
+
+          {/* 卡片 3：影片资料（与番剧播放页 .watch-facts-card 完全一致） */}
+          {detail && (
+            <section className="watch-facts-card">
+              <div className="watch-facts-head">
+                <h3>影片资料</h3>
+                {detail.typeName && <span className="watch-facts-type">{detail.typeName}</span>}
+              </div>
+              <dl className="watch-facts-dl">
+                {detail.year && (
+                  <div className="watch-facts-row">
+                    <dt>上映年份</dt>
+                    <dd className="tabular-nums">{detail.year}</dd>
+                  </div>
+                )}
+                {detail.area && (
+                  <div className="watch-facts-row">
+                    <dt>制片地区</dt>
+                    <dd>{detail.area}</dd>
+                  </div>
+                )}
+                {detail.director && (
+                  <div className="watch-facts-row">
+                    <dt>导演</dt>
+                    <dd title={detail.director}>{detail.director}</dd>
+                  </div>
+                )}
+                <div className="watch-facts-row">
+                  <dt>当前片源</dt>
+                  <dd>{detail.sourceName}</dd>
+                </div>
+                <div className="watch-facts-row">
+                  <dt>更新状态</dt>
+                  <dd className="tabular-nums">
+                    {detail.remarks || (episodes.length > 0 ? `共 ${episodes.length} 集` : '可在线播放')}
+                  </dd>
+                </div>
+              </dl>
+            </section>
+          )}
         </aside>
       </div>
     </main>

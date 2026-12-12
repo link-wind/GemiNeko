@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * 影视专区路由与鉴权契约护栏：
- * 锁定 CinemaController（14 条公开只读 GET 路由）、CinemaSourceController（9 条管理员鉴权路由）
+ * 锁定 CinemaController（16 条公开只读 GET 路由）、CinemaSourceController（9 条管理员鉴权路由）
  * 与 CinemaProgressController（4 条登录态影视进度路由）。
  */
 class CinemaControllerRoutesContractTest {
@@ -32,12 +32,14 @@ class CinemaControllerRoutesContractTest {
             "GET /api/v1/cinema/sources/{sourceKey}/categories",
             "GET /api/v1/cinema/sources/{sourceKey}/latest",
             "GET /api/v1/cinema/search",
+            "GET /api/v1/cinema/search/stream",
             "GET /api/v1/cinema/sources/{sourceKey}/items/{vodId}",
             "GET /api/v1/cinema/douban/tags",
             "GET /api/v1/cinema/douban/discover",
             "GET /api/v1/cinema/douban-poster",
             "GET /api/v1/cinema/tmdb/genres",
             "GET /api/v1/cinema/tmdb/discover",
+            "GET /api/v1/cinema/tmdb/{type}/{tmdbId}",
             "GET /api/v1/cinema/tmdb-poster",
             "GET /api/v1/cinema/hls/playlist",
             "GET /api/v1/cinema/hls/variant"
@@ -63,7 +65,7 @@ class CinemaControllerRoutesContractTest {
     ));
 
     @Test
-    void cinemaControllersPreserveAll27RoutesAndAuthBoundaries() {
+    void cinemaControllersPreserveAll29RoutesAndAuthBoundaries() {
         Set<String> actualPublic = collectRoutes(CinemaController.class, false);
         Set<String> actualAdmin = collectRoutes(CinemaSourceController.class, true);
         Set<String> actualProgress = collectRoutes(CinemaProgressController.class, true);

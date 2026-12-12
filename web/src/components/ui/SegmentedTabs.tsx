@@ -15,7 +15,7 @@ interface SegmentedTabsProps<T extends string = string> {
   onChange: (value: T) => void
   layoutId?: string
   ariaLabel?: string
-  tone?: 'cyan' | 'rose' | 'neutral'
+  tone?: 'cyan' | 'rose' | 'crimson' | 'neutral'
   size?: 'sm' | 'md'
   className?: string
 }

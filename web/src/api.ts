@@ -194,7 +194,23 @@ export interface TmdbItem {
   year: string
   rate: string
   coverProxyUrl: string
+  backdropProxyUrl: string
   genreIds: number[]
+}
+
+export interface TmdbDetail extends Omit<TmdbItem, 'genreIds'> {
+  type: 'movie' | 'tv'
+  tagline: string
+  voteCount: number
+  runtimeMinutes: number
+  seasonCount: number
+  episodeCount: number
+  status: string
+  countries: string[]
+  genres: TmdbGenre[]
+  directors: string[]
+  cast: string[]
+  recommendations: TmdbItem[]
 }
 
 export interface TmdbDiscoverPage {
@@ -341,6 +357,8 @@ export const cinemaApi = {
     })
     return api.get<DoubanDiscoverPage>(`/api/v1/cinema/douban/discover?${p.toString()}`)
   },
+  tmdbDetail: (type: 'movie' | 'tv', tmdbId: number) =>
+    api.get<TmdbDetail>(`/api/v1/cinema/tmdb/${type}/${tmdbId}`),
   tmdbGenres: (type: 'movie' | 'tv') =>
     api.get<{ type: string; genres: TmdbGenre[] }>(`/api/v1/cinema/tmdb/genres?type=${type}`),
   tmdbDiscover: (opts: {
@@ -393,6 +411,8 @@ export const cinemaApi = {
     })
     return `/api/v1/cinema/hls/playlist?${p.toString()}`
   },
+  listProgress: (limit: number) =>
+    api.get<CinemaProgressSnapshot[]>(`/api/v1/me/cinema-progress?limit=${limit}`),
   getProgressItem: async (sourceKey: string, vodId: string): Promise<CinemaProgressSnapshot | null> => {
     const p = new URLSearchParams({ sourceKey, vodId })
     const res = await api.get<CinemaProgressSnapshot | undefined>(`/api/v1/me/cinema-progress/item?${p.toString()}`)

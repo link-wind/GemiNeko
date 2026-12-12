@@ -29,6 +29,11 @@
   --rose-soft: #fff0f5;
   --rose-text: #c2255c;
   --rose-border: rgba(242, 92, 138, 0.28);
+  --cinema: #d92632;
+  --cinema-hover: #be1e29;
+  --cinema-soft: #fff1f2;
+  --cinema-text: #b41824;
+  --cinema-border: rgba(217, 38, 50, 0.26);
 
   /* 液态玻璃材质（亮色模式） */
   --glass-bg: linear-gradient(135deg, rgba(255, 255, 255, 0.78), rgba(246, 249, 252, 0.58));
@@ -69,6 +74,11 @@
   --rose-soft: rgba(252, 115, 154, 0.16);
   --rose-text: #ff9ebb;
   --rose-border: rgba(252, 115, 154, 0.32);
+  --cinema: #e53945;
+  --cinema-hover: #f04b56;
+  --cinema-soft: rgba(229, 57, 69, 0.16);
+  --cinema-text: #ff8c94;
+  --cinema-border: rgba(229, 57, 69, 0.34);
 
   /* 液态玻璃材质（暗色模式） */
   --glass-bg: linear-gradient(135deg, rgba(28, 34, 42, 0.76), rgba(18, 22, 28, 0.62));

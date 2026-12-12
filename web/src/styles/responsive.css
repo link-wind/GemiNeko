@@ -310,3 +310,8 @@
   .local-adaptations { left: 10px; right: 10px; }
   .row-inline { row-gap: 6px; }
 }
+
+@media (max-width: 767px) {
+  .index-top-bar { gap: 10px; }
+  .index-top-bar .ui-seg-tab { padding-inline: 10px; }
+}

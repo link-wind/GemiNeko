@@ -275,7 +275,7 @@ public class MacCmsClient {
             }
             long remainMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
             if (remainMs <= 20L) {
-                throw new HttpTimeoutException("片源请求超出超时预算");
+                throw new ProviderResilienceGuard.CallerBudgetExceededException("片源请求超出超时预算");
             }
             HttpRequest req = HttpRequest.newBuilder(current)
                     .timeout(Duration.ofMillis(remainMs))

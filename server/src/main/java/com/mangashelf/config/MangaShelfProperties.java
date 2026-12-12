@@ -63,11 +63,11 @@ public record MangaShelfProperties(
         }
 
         public static Cinema defaults() {
-            return new Cinema("", "", "", 4000, 6000, 8, "");
+            return new Cinema("", "", "", 3500, 6000, 24, "");
         }
 
         public int effectiveSourceTimeoutMs() {
-            return sourceTimeoutMs > 0 ? sourceTimeoutMs : 4000;
+            return sourceTimeoutMs > 0 ? sourceTimeoutMs : 3500;
         }
 
         public int effectiveSearchTimeoutMs() {
@@ -75,7 +75,7 @@ public record MangaShelfProperties(
         }
 
         public int effectiveMaxConcurrency() {
-            return maxConcurrency > 0 ? Math.min(maxConcurrency, 32) : 8;
+            return maxConcurrency > 0 ? Math.min(maxConcurrency, 32) : 24;
         }
 
         public boolean hasTmdbApiKey() {

@@ -48,7 +48,7 @@
 
 ---
 
-## 四、后端架构治理、追更通知、可观测性与影视专区（2026-12-02 – 2026-12-06）
+## 四、后端架构治理、追更通知、可观测性与影视专区（2026-12-02 – 2026-12-12）
 
 | 波次 | 范围 | 状态与验证记录 |
 | --- | --- | --- |
@@ -60,6 +60,7 @@
 | **P1-1：可观测看板与告警升级** | 5 组有界直方图分桶、`ExternalHttpClients` 活跃指标、`JobMetrics` 异步快照防连接池耗尽阻塞抓取、12 面板 Grafana 自动配置与 6 条低噪 Prometheus 告警 | ✅ 2026-12-06 · [upgrade-observability-dashboard-for-wave4.md](validation/upgrade-observability-dashboard-for-wave4.md) |
 | **影视专区 Phase 1（电影 / 剧集）** | 三通道互补发现（MacCMS 片源最新 + 豆瓣热榜 + 可选 TMDB 片库）、白名单海报代理、兼容 MoonTV `config.json` 批量导入/导出与测活（V43）、多源并发搜索与复用播放器（`/cinema`、`/cinema/play`） | ✅ 2026-12-06 · [add-cinema-section-phase1.md](validation/add-cinema-section-phase1.md) |
 | **影视专区 Phase 2（去广告代理 / 云端收藏与历史 / 远端订阅）** | 清单代理识别并剔除 `.m3u8` 广告切片，云端保存收藏与观看进度并在 `/me` 展示历史和续播入口，管理员可预检并导入远端订阅（支持 Base58） | ✅ 2026-12-06 · [add-cinema-section-phase2.md](validation/add-cinema-section-phase2.md) |
+| **影视专区推荐页、统一索引、影片详情页与 SSE 流式聚合** | TMDB 宽屏剧照（`w1280`）与单作品详情接口（导演/主演/片长/相似推荐）、SSE 流式多源聚合（`/api/v1/cinema/search/stream`）+ 24 并发 + 5 分钟单源缓存（冷搜首条命中 `318–697ms`、二次命中 `11.5ms`）；全站统一骨架落地 `/cinema`、`/index?kind=cinema`、`/cinema/detail` 与 8:4 影院播放页 `/cinema/play` | ✅ 2026-12-12 · [redesign-cinema-discovery-and-index.md](validation/redesign-cinema-discovery-and-index.md) |
 
 ---
 

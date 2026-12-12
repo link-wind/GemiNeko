@@ -3828,3 +3828,18 @@ button.watch-line-pill.is-active:hover:not(:disabled) {
 .notif-kind.is-rose { color: var(--rose-text); }
 .notif-kind.is-amber { color: var(--ink-2); }
 .notif-unread-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--rose-text); }
+
+/* 影视索引与番剧/漫画索引共享完全一致的 1680px 容器宽、筛选行与双栏横卡 */
+.space-btn-cinema { background: var(--cinema); color: #fff; border-color: transparent; }
+.space-btn-cinema:hover, button.space-btn-cinema:hover:not(:disabled) {
+  background: var(--cinema-hover); color: #fff;
+}
+.index-page.is-cinema button.idx-chip:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--cinema) 48%, var(--border));
+}
+button.idx-chip.is-active.is-cinema,
+button.idx-chip.is-active.is-cinema:hover:not(:disabled) {
+  background: var(--cinema); color: #fff; border-color: transparent; font-weight: 600;
+}
+.index-page.is-cinema button.pg-btn.is-active { background: var(--cinema); color: #fff; }
+.cinema-list-desc { margin: 2px 0 4px; font-size: 12.5px; line-height: 1.5; -webkit-line-clamp: 2; }
