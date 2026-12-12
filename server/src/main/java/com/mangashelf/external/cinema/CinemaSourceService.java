@@ -21,6 +21,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -248,12 +249,13 @@ public class CinemaSourceService {
      * - 最多支持单批 200 条站点；replace 模式下禁止空 api_site 或全部被拦截时误清空现有源。
      */
     public MoonTvImportResult importMoonTv(JsonNode body) {
-        if (body == null || !body.isObject()) {
-            throw new ApiException(400, "INVALID_JSON", "导入内容必须是合法的 JSON 对象。");
+        if (body == null || (!body.isObject() && !body.isArray())) {
+            throw new ApiException(400, "INVALID_JSON", "导入内容必须是合法的 JSON 对象或数组。");
         }
-        String mode = normalizeImportMode(body.path("mode").asText("merge"));
-        JsonNode configRoot = body.has("config") && body.get("config").isObject() ? body.get("config") : body;
-        ValidatedBatch batch = validateMoonTvSites(configRoot, mode);
+        String mode = body.isObject() ? normalizeImportMode(body.path("mode").asText("merge")) : "merge";
+        JsonNode configRoot = body.isObject() && body.has("config") && (body.get("config").isObject() || body.get("config").isArray())
+                ? body.get("config") : body;
+        ValidatedBatch batch = validateUniversalSites(configRoot, mode);
         MoonTvImportResult result = applyValidatedBatch(batch, mode);
         cache.invalidateAllMacCms();
         return result;
@@ -295,14 +297,15 @@ public class CinemaSourceService {
 
         String format;
         String jsonText;
-        if (trimmed.startsWith("{")) {
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
             format = "json";
             jsonText = trimmed;
         } else {
             format = "base58";
             jsonText = Base58Codec.decodeToUtf8(trimmed, MAX_BASE58_DECODED_BYTES);
-            if (jsonText.trim().isEmpty() || !jsonText.trim().startsWith("{")) {
-                throw new ApiException(400, "INVALID_SUBSCRIPTION_JSON", "Base58 解码后的内容不是合法的 JSON 对象。");
+            String decodedTrimmed = jsonText.trim();
+            if (decodedTrimmed.isEmpty() || (!decodedTrimmed.startsWith("{") && !decodedTrimmed.startsWith("["))) {
+                throw new ApiException(400, "INVALID_SUBSCRIPTION_JSON", "Base58 解码后的内容不是合法的 JSON 配置。");
             }
         }
 
@@ -312,11 +315,13 @@ public class CinemaSourceService {
         } catch (Exception e) {
             throw new ApiException(400, "INVALID_SUBSCRIPTION_JSON", "订阅配置 JSON 解析失败，请检查格式。");
         }
-        if (root == null || !root.isObject()) {
-            throw new ApiException(400, "INVALID_SUBSCRIPTION_JSON", "订阅配置必须是 JSON 对象。");
+        if (root == null || (!root.isObject() && !root.isArray())) {
+            throw new ApiException(400, "INVALID_SUBSCRIPTION_JSON", "订阅配置必须是 JSON 对象或数组。");
         }
-        JsonNode configRoot = root.has("config") && root.get("config").isObject() ? root.get("config") : root;
-        ValidatedBatch batch = validateMoonTvSites(configRoot, mode);
+        JsonNode configRoot = root.isObject() && root.has("config") && root.get("config").isObject()
+                ? root.get("config") : root;
+        String detectedFormat = detectConfigFormat(format, configRoot);
+        ValidatedBatch batch = validateUniversalSites(configRoot, mode);
 
         // 先计算逐条变更预览（ADD / UPDATE / SKIP）
         Map<String, CinemaSource> existingByKey = new LinkedHashMap<>();
@@ -356,14 +361,14 @@ public class CinemaSourceService {
 
         if (dryRun) {
             return new SubscriptionImportResult(
-                    mode, true, format, estImported, estUpdated, estSkipped, estDeleted,
+                    mode, true, detectedFormat, estImported, estUpdated, estSkipped, estDeleted,
                     List.copyOf(preview), batch.rejected());
         }
 
         MoonTvImportResult applied = applyValidatedBatch(batch, mode);
         cache.invalidateAllMacCms();
         return new SubscriptionImportResult(
-                mode, false, format, applied.imported(), applied.updated(), applied.skipped(), applied.deleted(),
+                mode, false, detectedFormat, applied.imported(), applied.updated(), applied.skipped(), applied.deleted(),
                 List.copyOf(preview), applied.rejected());
     }
 
@@ -435,6 +440,171 @@ public class CinemaSourceService {
             throw new ApiException(400, "INVALID_MODE", "导入模式仅支持 merge 或 replace。");
         }
         return mode;
+    }
+
+    private static String detectConfigFormat(String transportFormat, JsonNode configRoot) {
+        if ("base58".equals(transportFormat)) {
+            return "base58";
+        }
+        if (configRoot.isObject() && configRoot.has("api_site") && configRoot.get("api_site").isObject()) {
+            return "json";
+        }
+        if (configRoot.isObject() && configRoot.has("sites") && configRoot.get("sites").isArray()) {
+            return "tvbox";
+        }
+        if (configRoot.isArray() || (configRoot.isObject() && configRoot.has("apis") && configRoot.get("apis").isArray())) {
+            return "libretv";
+        }
+        return transportFormat;
+    }
+
+    /** 统一解析 MoonTV (api_site)、TVBox (sites[], type=1) 与 LibreTV (apis[] / 顶层数组) 配置。 */
+    private ValidatedBatch validateUniversalSites(JsonNode configRoot, String mode) {
+        if (configRoot.isObject() && configRoot.has("api_site") && configRoot.get("api_site").isObject()) {
+            return validateMoonTvSites(configRoot, mode);
+        }
+        if (configRoot.isObject() && configRoot.has("sites") && configRoot.get("sites").isArray()) {
+            return validateSiteArray(configRoot.get("sites"), mode, true);
+        }
+        if (configRoot.isObject() && configRoot.has("apis") && configRoot.get("apis").isArray()) {
+            return validateSiteArray(configRoot.get("apis"), mode, false);
+        }
+        if (configRoot.isArray()) {
+            return validateSiteArray(configRoot, mode, false);
+        }
+        throw new ApiException(400, "MISSING_API_SITE",
+                "未识别的配置格式：需要 MoonTV (api_site)、TVBox (sites) 或 LibreTV (apis) 结构。");
+    }
+
+    private ValidatedBatch validateSiteArray(JsonNode arrayNode, String mode, boolean tvBoxMode) {
+        if (arrayNode.size() > MAX_IMPORT_ENTRIES) {
+            throw new ApiException(400, "IMPORT_TOO_LARGE",
+                    "单次最多导入 " + MAX_IMPORT_ENTRIES + " 个片源，当前包含 " + arrayNode.size() + " 条。");
+        }
+        if ("replace".equals(mode) && arrayNode.isEmpty()) {
+            throw new ApiException(400, "REPLACE_EMPTY_NOT_ALLOWED",
+                    "replace 模式至少需要包含 1 条合法片源，如需清空请逐条删除。");
+        }
+
+        List<ValidatedSite> valid = new ArrayList<>();
+        List<RejectedSite> rejected = new ArrayList<>();
+        Set<String> seenKeys = new LinkedHashSet<>();
+        int index = 0;
+
+        for (JsonNode siteNode : arrayNode) {
+            index++;
+            if (siteNode == null || !siteNode.isObject()) {
+                rejected.add(new RejectedSite("#" + index, "站点条目必须是 JSON 对象"));
+                continue;
+            }
+            String rawKey = siteNode.path("key").asText("").trim();
+            String name = siteNode.path("name").asText("").trim();
+            String labelKey = !rawKey.isBlank() ? rawKey : (!name.isBlank() ? name : "#" + index);
+
+            if (tvBoxMode && siteNode.has("type")) {
+                int siteType = siteNode.path("type").asInt(-1);
+                if (siteType != 1) {
+                    rejected.add(new RejectedSite(labelKey,
+                            "TVBox 仅支持 type=1（MacCMS V10 JSON）站点，已跳过 type=" + siteType));
+                    continue;
+                }
+            }
+            if (name.isBlank()) {
+                rejected.add(new RejectedSite(labelKey, "缺少必填字段 name"));
+                continue;
+            }
+            if (name.length() > MAX_NAME_LEN) {
+                name = name.substring(0, MAX_NAME_LEN);
+            }
+            String rawApi = siteNode.path("api").asText("").trim();
+            if (rawApi.isBlank()) {
+                rejected.add(new RejectedSite(labelKey, "缺少必填字段 api"));
+                continue;
+            }
+            URI validatedApiUri;
+            try {
+                validatedApiUri = uriValidator.parseAndValidate(rawApi, "api");
+            } catch (ApiException e) {
+                rejected.add(new RejectedSite(labelKey, e.getMessage()));
+                continue;
+            }
+            String rawDetail = siteNode.path("detail").asText("").trim();
+            String validatedDetail = "";
+            if (!rawDetail.isBlank()) {
+                try {
+                    validatedDetail = uriValidator.parseAndValidate(rawDetail, "detail").toString();
+                } catch (ApiException e) {
+                    rejected.add(new RejectedSite(labelKey, "detail 地址无效：" + e.getMessage()));
+                    continue;
+                }
+            }
+
+            String normKey = deriveArraySourceKey(rawKey, validatedApiUri);
+            if (!seenKeys.add(normKey)) {
+                rejected.add(new RejectedSite(labelKey, "导入清单中存在重复的片源标识：" + normKey));
+                continue;
+            }
+            boolean isAdult = siteNode.path("is_adult").asBoolean(false)
+                    || siteNode.path("adult").asBoolean(false);
+            int priority = Math.min(10000, index * 10);
+            valid.add(new ValidatedSite(normKey, name, validatedApiUri.toString(), validatedDetail, isAdult, priority));
+        }
+
+        if ("replace".equals(mode) && valid.isEmpty()) {
+            throw new ApiException(400, "IMPORT_ALL_REJECTED",
+                    "replace 模式下全部条目均未通过校验，已中止替换以保护现有片源。");
+        }
+        return new ValidatedBatch(List.copyOf(valid), List.copyOf(rejected));
+    }
+
+    static String deriveArraySourceKey(String rawKey, URI apiUri) {
+        if (rawKey != null && !rawKey.isBlank()) {
+            String slug = sanitizeSlug(rawKey);
+            if (SOURCE_KEY_PATTERN.matcher(slug).matches()) {
+                return slug;
+            }
+        }
+        String host = apiUri.getHost() == null ? "src" : apiUri.getHost().toLowerCase(Locale.ROOT);
+        String hostSlug = sanitizeSlug(host.replace('.', '_'));
+        if (hostSlug.length() > 48) {
+            hostSlug = hostSlug.substring(0, 48);
+        }
+        if (hostSlug.isEmpty() || !Character.isLetterOrDigit(hostSlug.charAt(0))) {
+            hostSlug = "src";
+        }
+        String hash = shortSha256Hex(apiUri.toString());
+        return hostSlug + "_" + hash;
+    }
+
+    private static String sanitizeSlug(String raw) {
+        String lower = raw.trim().toLowerCase(Locale.ROOT);
+        StringBuilder sb = new StringBuilder(Math.min(lower.length(), 64));
+        for (int i = 0; i < lower.length() && sb.length() < 64; i++) {
+            char c = lower.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+                sb.append(c);
+            } else if (c == '.' || c == ' ') {
+                sb.append('_');
+            }
+        }
+        while (!sb.isEmpty() && !Character.isLetterOrDigit(sb.charAt(0))) {
+            sb.deleteCharAt(0);
+        }
+        return sb.toString();
+    }
+
+    private static String shortSha256Hex(String input) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(input.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(8);
+            for (int i = 0; i < 4; i++) {
+                hex.append(String.format(Locale.ROOT, "%02x", digest[i] & 0xFF));
+            }
+            return hex.toString();
+        } catch (Exception e) {
+            return Integer.toHexString(input.hashCode());
+        }
     }
 
     private ValidatedBatch validateMoonTvSites(JsonNode configRoot, String mode) {

@@ -314,7 +314,7 @@ export default function CinemaSourceAdmin() {
             <span className="space-sec-count tabular-nums">{sources.length}</span>
           </h2>
           <p className="muted">
-            管理电影/剧集多源聚合片源，支持 MoonTV <code>config.json</code>、远端订阅 URL 与 Base58 配置预检/批量导入、公网 SSRF 校验与实时测活。
+            管理电影/剧集多源聚合片源，支持 MoonTV <code>config.json</code>、TVBox（<code>sites</code>）、LibreTV（<code>apis</code>）与远端订阅 / Base58 预检导入、公网 SSRF 校验与实时测活。
           </p>
         </div>
         <div className="row-inline" style={{ gap: 8, flexWrap: 'wrap' }}>
@@ -421,11 +421,11 @@ export default function CinemaSourceAdmin() {
                 <label style={{ display: 'grid', gap: 5, fontSize: 12.5 }}>
                   <span className="row-inline" style={{ gap: 6 }}>
                     <Link2 size={13} />
-                    <span>远端订阅地址（公网 HTTPS/HTTP，自动识别 JSON 或 Base58 编码）</span>
+                    <span>远端订阅地址（公网 HTTPS/HTTP，自动识别 MoonTV / TVBox / LibreTV JSON 或 Base58）</span>
                   </span>
                   <input
                     type="url"
-                    placeholder="https://example.com/moontv-config.json 或 Base58 订阅链接"
+                    placeholder="https://example.com/tvbox.json 或 MoonTV / LibreTV 订阅链接"
                     value={subUrl}
                     onChange={e => setSubUrl(e.target.value)}
                   />

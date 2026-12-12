@@ -193,4 +193,14 @@ class CinemaPhase2UnitTest {
         ApiException tooBig = assertThrows(ApiException.class, () -> Base58Codec.decode(encoded, 16));
         assertEquals(400, tooBig.getStatus());
     }
+
+    @Test
+    void deriveArraySourceKeyProducesStableValidKeysForTvBoxAndLibreTv() {
+        URI api = URI.create("https://vod.example.com/api.php/provide/vod");
+        assertEquals("bfzy_1", CinemaSourceService.deriveArraySourceKey("BFZY.1", api));
+        String derived1 = CinemaSourceService.deriveArraySourceKey("", api);
+        String derived2 = CinemaSourceService.deriveArraySourceKey("纯中文标识", api);
+        assertEquals(derived1, derived2);
+        assertTrue(derived1.matches("^[a-z0-9][a-z0-9_-]{0,63}$"));
+    }
 }
