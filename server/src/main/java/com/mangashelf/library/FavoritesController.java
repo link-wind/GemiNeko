@@ -94,4 +94,32 @@ public class FavoritesController {
                                                           @RequestParam String status) {
         return java.util.Map.of("status", favorites.setCatalogStatus(user, itemId, status));
     }
+
+    @PutMapping("/cinema")
+    public ResponseEntity<Void> addCinema(@AuthUser CurrentUser user,
+                                          @RequestParam String sourceKey,
+                                          @RequestParam String vodId,
+                                          @RequestParam(required = false) String title,
+                                          @RequestParam(required = false) String coverUrl) {
+        favorites.addCinema(user, sourceKey, vodId, title, coverUrl);
+        return ResponseEntity.noContent().build();
+    }
+
+    @DeleteMapping("/cinema")
+    public ResponseEntity<Void> removeCinema(@AuthUser CurrentUser user,
+                                             @RequestParam String sourceKey,
+                                             @RequestParam String vodId) {
+        favorites.removeCinema(user, sourceKey, vodId);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PutMapping("/cinema/status")
+    public java.util.Map<String, String> setCinemaStatus(@AuthUser CurrentUser user,
+                                                         @RequestParam String sourceKey,
+                                                         @RequestParam String vodId,
+                                                         @RequestParam(required = false) String title,
+                                                         @RequestParam(required = false) String coverUrl,
+                                                         @RequestParam String status) {
+        return java.util.Map.of("status", favorites.setCinemaStatus(user, sourceKey, vodId, title, coverUrl, status));
+    }
 }

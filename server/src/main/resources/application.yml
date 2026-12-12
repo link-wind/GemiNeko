@@ -137,6 +137,7 @@ mangashelf:
     source-timeout-ms: ${MANGASHELF_CINEMA_SOURCE_TIMEOUT_MS:4000}
     search-timeout-ms: ${MANGASHELF_CINEMA_SEARCH_TIMEOUT_MS:6000}
     max-concurrency: ${MANGASHELF_CINEMA_MAX_CONCURRENCY:8}
+    hls-token-secret: ${MANGASHELF_CINEMA_HLS_SECRET:}
   mail:
     enabled: ${MANGASHELF_MAIL_ENABLED:false}
     host: ${MANGASHELF_MAIL_HOST:}

@@ -74,6 +74,15 @@ public class CinemaSourceController {
         return service.importMoonTv(body);
     }
 
+    @PostMapping("/import-subscription")
+    public CinemaSourceService.SubscriptionImportResult importSubscription(
+            @AuthUser CurrentUser user,
+            Authentication authentication,
+            @RequestBody CinemaSourceService.SubscriptionImportRequest req) {
+        requireAdminSession(user, authentication);
+        return service.importSubscription(req);
+    }
+
     @GetMapping("/export-moontv")
     public CinemaSourceService.MoonTvExport exportMoonTv(@AuthUser CurrentUser user,
                                                          Authentication authentication) {

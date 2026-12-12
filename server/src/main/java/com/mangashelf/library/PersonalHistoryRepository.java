@@ -28,7 +28,18 @@ public class PersonalHistoryRepository {
                               UUID workId, UUID catalogItemId, String chapterId,
                               UUID revisionId, Integer pageOrdinal, UUID animationId,
                               UUID episodeId, Integer ordinal, Long positionMs, Long durationMs,
-                              String source, String mangaId, Instant updatedAt) {}
+                              String source, String mangaId, Instant updatedAt,
+                              String vodId, Integer lineIndex) {
+        public ActivityRow(String type, String title, String subtitle, String coverUrl,
+                           UUID workId, UUID catalogItemId, String chapterId,
+                           UUID revisionId, Integer pageOrdinal, UUID animationId,
+                           UUID episodeId, Integer ordinal, Long positionMs, Long durationMs,
+                           String source, String mangaId, Instant updatedAt) {
+            this(type, title, subtitle, coverUrl, workId, catalogItemId, chapterId,
+                    revisionId, pageOrdinal, animationId, episodeId, ordinal,
+                    positionMs, durationMs, source, mangaId, updatedAt, null, null);
+        }
+    }
 
     public List<ActivityRow> history(UUID userId, int limit) {
         List<ActivityRow> rows = new ArrayList<>();
@@ -83,6 +94,7 @@ public class PersonalHistoryRepository {
 
         rows.addAll(workWatch(userId, limit, false));
         rows.addAll(catalogWatch(userId, limit, false));
+        rows.addAll(cinemaWatch(userId, limit));
         return sortAndLimit(rows, limit);
     }
 
@@ -138,6 +150,7 @@ public class PersonalHistoryRepository {
 
         rows.addAll(workWatch(userId, limit, true));
         rows.addAll(catalogWatch(userId, limit, true));
+        rows.addAll(cinemaWatch(userId, limit));
         return sortAndLimit(rows, limit);
     }
 
@@ -209,6 +222,25 @@ public class PersonalHistoryRepository {
                 rs.getObject("episode_id", UUID.class), rs.getInt("ordinal"),
                 rs.getLong("position_ms"), rs.getObject("duration_ms", Long.class), null, null,
                 instant(rs.getObject("updated_at", OffsetDateTime.class))), args);
+    }
+
+    /** 影视专区观看进度（每个 (source_key, vod_id) 仅保留最近播放快照）。 */
+    private List<ActivityRow> cinemaWatch(UUID userId, int limit) {
+        return jdbc.query("""
+                SELECT source_key, vod_id, title, cover_url, line_index, ordinal,
+                       episode_label, position_ms, duration_ms, updated_at
+                  FROM cinema_watch_progress
+                 WHERE user_id = ?
+                 ORDER BY updated_at DESC LIMIT ?
+                """, (rs, i) -> new ActivityRow("cinema-watch", rs.getString("title"),
+                rs.getString("episode_label"), rs.getString("cover_url"),
+                null, null, null, null, null, null, null,
+                rs.getInt("ordinal"), rs.getLong("position_ms"),
+                rs.getObject("duration_ms", Long.class),
+                rs.getString("source_key"), null,
+                instant(rs.getObject("updated_at", OffsetDateTime.class)),
+                rs.getString("vod_id"), rs.getInt("line_index")),
+                userId, limit);
     }
 
     private static List<ActivityRow> sortAndLimit(List<ActivityRow> rows, int limit) {

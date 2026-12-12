@@ -18,18 +18,20 @@ import { BRAND_NAME, DEFAULT_AVATAR_URL } from '../lib/brand'
 import { sourceShortLabel } from '../lib/mediaFormat'
 
 interface Favorite {
-  type: 'work' | 'manga' | 'catalog'
+  type: 'work' | 'manga' | 'catalog' | 'cinema'
   title: string
   coverUrl: string | null
   workId: string | null
   source: string | null
   mangaId: string | null
   catalogItemId: string | null
+  cinemaSourceKey?: string | null
+  cinemaVodId?: string | null
   status?: 'WATCHING' | 'COMPLETED'
   createdAt: string
 }
 
-type ActivityType = 'work-read' | 'manga-read' | 'animation-watch' | 'external-watch'
+type ActivityType = 'work-read' | 'manga-read' | 'animation-watch' | 'external-watch' | 'cinema-watch'
 
 interface Activity {
   type: ActivityType
@@ -48,6 +50,8 @@ interface Activity {
   durationMs: number | null
   source: string | null
   mangaId: string | null
+  vodId?: string | null
+  lineIndex?: number | null
   updatedAt: string
 }
 
@@ -76,7 +80,7 @@ interface CalendarEntry {
   remarks: string | null
 }
 
-type SpaceChannel = 'anime' | 'manga'
+type SpaceChannel = 'anime' | 'cinema' | 'manga'
 type MainTab = 'continue' | 'favorites' | 'completed' | 'history' | 'notifications'
 type ViewMode = 'grid' | 'list'
 type FavSort = 'recent' | 'title'
@@ -95,12 +99,24 @@ function isAnimeActivity(a: Activity): boolean {
   return a.type === 'animation-watch' || a.type === 'external-watch'
 }
 
+function isCinemaActivity(a: Activity): boolean {
+  return a.type === 'cinema-watch'
+}
+
 function isMangaActivity(a: Activity): boolean {
   return a.type === 'work-read' || a.type === 'manga-read'
 }
 
 function isAnimeFavorite(f: Favorite): boolean {
   return f.type === 'catalog'
+}
+
+function isCinemaFavorite(f: Favorite): boolean {
+  return f.type === 'cinema'
+}
+
+function isMangaFavorite(f: Favorite): boolean {
+  return f.type === 'work' || f.type === 'manga'
 }
 
 function fmt(ms: number | null | undefined): string {
@@ -138,6 +154,10 @@ function activitySummary(a: Activity): string {
     return `${a.subtitle ? `${a.subtitle} · ` : ''}第 ${a.pageOrdinal ?? 1} 页`
   }
   if (a.type === 'animation-watch') return `看到 ${fmt(a.positionMs)}`
+  if (a.type === 'cinema-watch') {
+    const epPart = a.subtitle || `第 ${a.ordinal ?? 1} 集`
+    return `${epPart} · 看到 ${fmt(a.positionMs)}`
+  }
   return `第 ${a.ordinal ?? '?'} 集${a.subtitle ? ` ${a.subtitle}` : ''} · 看到 ${fmt(a.positionMs)}`
 }
 
@@ -151,6 +171,15 @@ function activityLink(a: Activity): string {
     })
     return a.chapterId ? `/manga-ext/read/${a.chapterId}?${params}` : `/manga-ext/${a.mangaId}?${params}`
   }
+  if (a.type === 'cinema-watch') {
+    const params = new URLSearchParams({
+      source: a.source ?? '',
+      id: a.vodId ?? '',
+      q: a.title,
+    })
+    if (a.ordinal && a.ordinal > 0) params.set('ep', String(a.ordinal))
+    return `/cinema/play?${params.toString()}`
+  }
   if (a.type === 'animation-watch') return `/watch/${a.animationId}`
   return a.workId
     ? `/works/${a.workId}/external/${a.episodeId}`
@@ -160,6 +189,7 @@ function activityLink(a: Activity): string {
 function activityUniqueKey(a: Activity): string {
   if (a.type === 'work-read') return `work:${a.workId}`
   if (a.type === 'manga-read') return `manga:${a.source}:${a.mangaId}`
+  if (a.type === 'cinema-watch') return `cinema:${a.source}:${a.vodId}`
   if (a.type === 'animation-watch') return `anim:${a.animationId}`
   return `cat:${a.workId ?? a.catalogItemId}`
 }
@@ -167,6 +197,7 @@ function activityUniqueKey(a: Activity): string {
 function favKey(f: Favorite): string {
   if (f.type === 'work') return `work:${f.workId}`
   if (f.type === 'manga') return `manga:${f.source}:${f.mangaId}`
+  if (f.type === 'cinema') return `cinema:${f.cinemaSourceKey ?? f.source}:${f.cinemaVodId}`
   return `catalog:${f.catalogItemId}`
 }
 
@@ -175,6 +206,14 @@ function favLink(f: Favorite): string {
   if (f.type === 'manga') {
     const params = new URLSearchParams({ source: f.source ?? '', title: f.title })
     return `/manga-ext/${f.mangaId}?${params}`
+  }
+  if (f.type === 'cinema') {
+    const params = new URLSearchParams({
+      source: f.cinemaSourceKey ?? f.source ?? '',
+      id: f.cinemaVodId ?? '',
+      q: f.title,
+    })
+    return `/cinema/play?${params.toString()}`
   }
   return `/catalog/${f.catalogItemId}`
 }
@@ -185,16 +224,20 @@ function favDeleteUrl(f: Favorite): string {
     return `/api/v1/me/favorites/manga?source=${encodeURIComponent(f.source ?? '')}`
       + `&mangaId=${encodeURIComponent(f.mangaId ?? '')}`
   }
+  if (f.type === 'cinema') {
+    return `/api/v1/me/favorites/cinema?sourceKey=${encodeURIComponent(f.cinemaSourceKey ?? f.source ?? '')}`
+      + `&vodId=${encodeURIComponent(f.cinemaVodId ?? '')}`
+  }
   return `/api/v1/me/favorites/catalog/${f.catalogItemId}`
 }
 
 function parseExplicitSpace(params: URLSearchParams): SpaceChannel | null {
   const s = params.get('space') || params.get('kind')
-  if (s === 'anime' || s === 'manga') return s
+  if (s === 'anime' || s === 'cinema' || s === 'manga') return s
   return null
 }
 
-/** 个人空间：动画空间与漫画空间完全分离展示，专属 KPI、Tab、主工作台与侧边栏各自独立。 */
+/** 个人空间：动画、影视与漫画三频道独立展示，专属 KPI、Tab、主工作台与侧边栏各自独立。 */
 export default function Me() {
   const { me } = useAuth()
   const { unreadCount } = useNotifications()
@@ -204,6 +247,7 @@ export default function Me() {
   const userPickedSpaceRef = useRef(false)
   const space: SpaceChannel = explicitSpace ?? autoSpace
   const isManga = space === 'manga'
+  const isCinema = space === 'cinema'
 
   const rawTab = params.get('tab')
   const tab: MainTab = rawTab === 'favorites' || rawTab === 'completed' || rawTab === 'history' || rawTab === 'notifications'
@@ -251,11 +295,18 @@ export default function Me() {
         if (!userPickedSpaceRef.current) {
           const latest = cont[0] ?? hist[0]
           if (latest) {
-            setAutoSpace(isMangaActivity(latest) ? 'manga' : 'anime')
+            setAutoSpace(isMangaActivity(latest) ? 'manga' : (isCinemaActivity(latest) ? 'cinema' : 'anime'))
           } else {
             const animeFavs = favs.filter(isAnimeFavorite).length
-            const mangaFavs = favs.length - animeFavs
-            setAutoSpace(mangaFavs > animeFavs ? 'manga' : 'anime')
+            const cinemaFavs = favs.filter(isCinemaFavorite).length
+            const mangaFavs = favs.filter(isMangaFavorite).length
+            if (cinemaFavs > animeFavs && cinemaFavs >= mangaFavs) {
+              setAutoSpace('cinema')
+            } else if (mangaFavs > animeFavs) {
+              setAutoSpace('manga')
+            } else {
+              setAutoSpace('anime')
+            }
           }
         }
       } catch (e) {
@@ -306,42 +357,62 @@ export default function Me() {
       url = `/api/v1/me/favorites/manga/status?${new URLSearchParams({
         source: f.source ?? '', mangaId: f.mangaId ?? '', title: f.title, status: nextStatus,
       })}`
+    } else if (f.type === 'cinema') {
+      const p = new URLSearchParams({
+        sourceKey: f.cinemaSourceKey ?? f.source ?? '',
+        vodId: f.cinemaVodId ?? '',
+        title: f.title,
+        status: nextStatus,
+      })
+      if (f.coverUrl) p.set('coverUrl', f.coverUrl)
+      url = `/api/v1/me/favorites/cinema/status?${p.toString()}`
     } else {
       url = `/api/v1/me/favorites/catalog/${f.catalogItemId}/status?status=${nextStatus}`
     }
     try {
       await api.put(url)
       setFavorites(prev => prev.map(item => favKey(item) === favKey(f) ? { ...item, status: nextStatus } : item))
-      const doneWord = isAnimeFavorite(f) ? '已看完' : '已读完'
-      showToast(nextStatus === 'COMPLETED' ? `已标记「${f.title}」为${doneWord}` : `已改回在追「${f.title}」`, 'success')
+      const doneWord = isMangaFavorite(f) ? '已读完' : '已看完'
+      const activeWord = isCinemaFavorite(f) ? '在看' : '在追'
+      showToast(nextStatus === 'COMPLETED' ? `已标记「${f.title}」为${doneWord}` : `已改回${activeWord}「${f.title}」`, 'success')
     } catch (e) {
       showToast(e instanceof Error ? e.message : '更新状态失败', 'error')
     }
   }
 
-  // ── 彻底按动画 / 漫画拆分的独立数据桶 ──
+  // ── 按动画 / 影视 / 漫画拆分的独立数据桶 ──
   const split = useMemo(() => {
     const animeFavs = favorites.filter(isAnimeFavorite)
-    const mangaFavs = favorites.filter(f => !isAnimeFavorite(f))
+    const cinemaFavs = favorites.filter(isCinemaFavorite)
+    const mangaFavs = favorites.filter(isMangaFavorite)
     const animeContinue = continueList.filter(isAnimeActivity)
+    const cinemaContinue = continueList.filter(isCinemaActivity)
     const mangaContinue = continueList.filter(isMangaActivity)
     const animeHistory = historyList.filter(isAnimeActivity)
+    const cinemaHistory = historyList.filter(isCinemaActivity)
     const mangaHistory = historyList.filter(isMangaActivity)
 
     const animeWatching = animeFavs.filter(f => f.status !== 'COMPLETED').length
+    const cinemaWatching = cinemaFavs.filter(f => f.status !== 'COMPLETED').length
     const mangaWatching = mangaFavs.filter(f => f.status !== 'COMPLETED').length
     const animeCompleted = animeFavs.filter(f => f.status === 'COMPLETED').length
+    const cinemaCompleted = cinemaFavs.filter(f => f.status === 'COMPLETED').length
     const mangaCompleted = mangaFavs.filter(f => f.status === 'COMPLETED').length
 
     const animeWorkSet = new Set<string>()
     animeFavs.forEach(f => animeWorkSet.add(favKey(f)))
     animeHistory.forEach(a => animeWorkSet.add(activityUniqueKey(a)))
 
+    const cinemaWorkSet = new Set<string>()
+    cinemaFavs.forEach(f => cinemaWorkSet.add(favKey(f)))
+    cinemaHistory.forEach(a => cinemaWorkSet.add(activityUniqueKey(a)))
+
     const mangaWorkSet = new Set<string>()
     mangaFavs.forEach(f => mangaWorkSet.add(favKey(f)))
     mangaHistory.forEach(a => mangaWorkSet.add(activityUniqueKey(a)))
 
     const animeHistUnique = new Set(animeHistory.map(activityUniqueKey)).size
+    const cinemaHistUnique = new Set(cinemaHistory.map(activityUniqueKey)).size
     const mangaHistUnique = new Set(mangaHistory.map(activityUniqueKey)).size
 
     // 漫画书架 + 足迹来源统计（真实聚合）
@@ -362,28 +433,35 @@ export default function Me() {
 
     return {
       animeFavs,
+      cinemaFavs,
       mangaFavs,
       animeContinue,
+      cinemaContinue,
       mangaContinue,
       animeHistory,
+      cinemaHistory,
       mangaHistory,
       animeWatching,
+      cinemaWatching,
       mangaWatching,
       animeCompleted,
+      cinemaCompleted,
       mangaCompleted,
       animeWorkTotal: animeWorkSet.size,
+      cinemaWorkTotal: cinemaWorkSet.size,
       mangaWorkTotal: mangaWorkSet.size,
       animeHistUnique,
+      cinemaHistUnique,
       mangaHistUnique,
       mangaSources,
     }
   }, [favorites, continueList, historyList])
 
   // 当前频道的数据
-  const curFavs = isManga ? split.mangaFavs : split.animeFavs
-  const curContinue = isManga ? split.mangaContinue : split.animeContinue
-  const curHistory = isManga ? split.mangaHistory : split.animeHistory
-  const curCompletedCount = isManga ? split.mangaCompleted : split.animeCompleted
+  const curFavs = isManga ? split.mangaFavs : (isCinema ? split.cinemaFavs : split.animeFavs)
+  const curContinue = isManga ? split.mangaContinue : (isCinema ? split.cinemaContinue : split.animeContinue)
+  const curHistory = isManga ? split.mangaHistory : (isCinema ? split.cinemaHistory : split.animeHistory)
+  const curCompletedCount = isManga ? split.mangaCompleted : (isCinema ? split.cinemaCompleted : split.animeCompleted)
 
   // ── 动画侧栏：本周追更雷达 ──
   const todayDow = new Date().getDay() || 7
@@ -443,7 +521,7 @@ export default function Me() {
       .filter(g => g.items.length > 0)
   }, [shownHistory])
 
-  const showCatchUp = !isManga && catchUp.length > 0 && !needle
+  const showCatchUp = !isManga && !isCinema && catchUp.length > 0 && !needle
   const joinDate = fmtDate(me?.createdAt)
   const recentQuick = curContinue.slice(0, 3)
   const maxSourceCount = split.mangaSources[0]?.count || 1
@@ -494,6 +572,11 @@ export default function Me() {
                       漫画空间 · 在追 <strong>{split.mangaWatching}</strong> 部，最近阅读 <strong>{split.mangaContinue.length}</strong> 部
                       {split.mangaCompleted > 0 ? `，已读完 ${split.mangaCompleted} 部` : ''}。
                     </>
+                  ) : isCinema ? (
+                    <>
+                      影视空间 · 收藏在看 <strong>{split.cinemaWatching}</strong> 部，最近观看 <strong>{split.cinemaContinue.length}</strong> 部
+                      {split.cinemaCompleted > 0 ? `，已看完 ${split.cinemaCompleted} 部` : ''}。
+                    </>
                   ) : (
                     <>
                       动画空间 · 在追 <strong>{split.animeWatching}</strong> 部，最近观看 <strong>{split.animeContinue.length}</strong> 部
@@ -518,6 +601,18 @@ export default function Me() {
                     <SettingsIcon size={15} />账号设置
                   </Link>
                 </>
+              ) : isCinema ? (
+                <>
+                  <Link to="/cinema" className="space-act-btn is-cyan-tint">
+                    <FilmIcon size={15} />影视空间
+                  </Link>
+                  <Link to="/cinema?ch=douban" className="space-act-btn">
+                    <SparklesIcon size={15} />豆瓣热榜
+                  </Link>
+                  <Link to="/settings" className="space-act-btn">
+                    <SettingsIcon size={15} />账号设置
+                  </Link>
+                </>
               ) : (
                 <>
                   <Link to="/schedule" className="space-act-btn">
@@ -534,14 +629,14 @@ export default function Me() {
             </div>
           </div>
 
-          {/* 一级双频道切换器：动画空间 ⇄ 漫画空间 */}
+          {/* 一级三频道切换器：动画空间 ⇄ 影视空间 ⇄ 漫画空间 */}
           <div className="space-channel-bar" role="tablist" aria-label="个人空间频道切换">
             <div className="space-channel-switch">
               <button
                 type="button"
                 role="tab"
-                aria-selected={!isManga}
-                className={'space-channel-btn is-anime' + (!isManga ? ' active' : '')}
+                aria-selected={space === 'anime'}
+                className={'space-channel-btn is-anime' + (space === 'anime' ? ' active' : '')}
                 onClick={() => switchSpace('anime')}
               >
                 <FilmIcon size={16} />
@@ -550,6 +645,20 @@ export default function Me() {
                   {split.animeWatching > 0 ? `在追 ${split.animeWatching}` : `${split.animeWorkTotal} 部`}
                 </em>
                 {catchUp.length > 0 && <span className="space-tab-dot" aria-label="有新集更新" />}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isCinema}
+                className={'space-channel-btn is-anime' + (isCinema ? ' active' : '')}
+                onClick={() => switchSpace('cinema')}
+              >
+                <PlayIcon size={16} />
+                <span>影视空间</span>
+                <em className="space-channel-count tabular-nums">
+                  {split.cinemaWatching > 0 ? `在看 ${split.cinemaWatching}` : `${split.cinemaWorkTotal} 部`}
+                </em>
               </button>
 
               <button
@@ -568,7 +677,11 @@ export default function Me() {
             </div>
 
             <span className="space-channel-hint">
-              {isManga ? '仅展示漫画书架、阅读进度与偏好' : '仅展示动画追番、观看进度与排期'}
+              {isManga
+                ? '仅展示漫画书架、阅读进度与偏好'
+                : isCinema
+                  ? '展示云端影视收藏、续播进度与观看足迹'
+                  : '仅展示动画追番、观看进度与排期'}
             </span>
           </div>
         </section>
@@ -627,6 +740,60 @@ export default function Me() {
                 <span className="space-kpi-label">阅读足迹</span>
                 <strong className="space-kpi-val tabular-nums">{loading ? '—' : split.mangaHistUnique}</strong>
                 <span className="space-kpi-sub">累计 {split.mangaHistory.length} 条阅读记录</span>
+              </div>
+            </button>
+          </section>
+        ) : isCinema ? (
+          <section className="space-metrics" aria-label="影视空间统计">
+            <button
+              type="button"
+              className={'space-kpi-card' + (tab === 'favorites' ? ' is-active' : '')}
+              onClick={() => { setFavStatusFilter('WATCHING'); setTab('favorites') }}
+            >
+              <span className="space-kpi-ico is-cyan"><BookmarkIcon size={18} /></span>
+              <div className="space-kpi-body">
+                <span className="space-kpi-label">在看影视</span>
+                <strong className="space-kpi-val is-cyan tabular-nums">{loading ? '—' : split.cinemaWatching}</strong>
+                <span className="space-kpi-sub">云端收藏电影与剧集</span>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              className={'space-kpi-card' + (tab === 'continue' ? ' is-active' : '')}
+              onClick={() => setTab('continue')}
+            >
+              <span className="space-kpi-ico is-rose"><PlayIcon size={18} /></span>
+              <div className="space-kpi-body">
+                <span className="space-kpi-label">继续观看</span>
+                <strong className="space-kpi-val is-rose tabular-nums">{loading ? '—' : split.cinemaContinue.length}</strong>
+                <span className="space-kpi-sub">跨设备同步续播进度</span>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              className={'space-kpi-card' + (tab === 'completed' ? ' is-active' : '')}
+              onClick={() => setTab('completed')}
+            >
+              <span className="space-kpi-ico is-pub"><CheckCircleIcon size={18} /></span>
+              <div className="space-kpi-body">
+                <span className="space-kpi-label">已看完影视</span>
+                <strong className="space-kpi-val tabular-nums">{loading ? '—' : split.cinemaCompleted}</strong>
+                <span className="space-kpi-sub">已归档完结影片</span>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              className={'space-kpi-card' + (tab === 'history' ? ' is-active' : '')}
+              onClick={() => setTab('history')}
+            >
+              <span className="space-kpi-ico is-amber"><ClockIcon size={18} /></span>
+              <div className="space-kpi-body">
+                <span className="space-kpi-label">观影足迹</span>
+                <strong className="space-kpi-val tabular-nums">{loading ? '—' : split.cinemaHistUnique}</strong>
+                <span className="space-kpi-sub">累计 {split.cinemaHistory.length} 条云端记录</span>
               </div>
             </button>
           </section>
@@ -694,7 +861,7 @@ export default function Me() {
               <SegmentedTabs
                 layoutId="me-main-tabs"
                 tone={isManga ? 'rose' : 'cyan'}
-                ariaLabel={isManga ? '漫画空间视图' : '动画空间视图'}
+                ariaLabel={isManga ? '漫画空间视图' : (isCinema ? '影视空间视图' : '动画空间视图')}
                 value={tab}
                 onChange={setTab}
                 items={[
@@ -702,11 +869,11 @@ export default function Me() {
                     value: 'continue',
                     label: isManga ? '继续阅读' : '继续观看',
                     count: curContinue.length,
-                    dot: !isManga && catchUp.length > 0,
+                    dot: !isManga && !isCinema && catchUp.length > 0,
                   },
                   {
                     value: 'favorites',
-                    label: isManga ? '漫画书架' : '追番列表',
+                    label: isManga ? '漫画书架' : (isCinema ? '影视收藏' : '追番列表'),
                     count: curFavs.length,
                   },
                   {
@@ -759,8 +926,8 @@ export default function Me() {
                   <input
                     value={filterQuery}
                     onChange={e => setFilterQuery(e.target.value)}
-                    placeholder={isManga ? '在我的漫画中快速筛选标题…' : '在我的动画中快速筛选标题…'}
-                    aria-label={isManga ? '筛选漫画' : '筛选动画'}
+                    placeholder={isManga ? '在我的漫画中快速筛选标题…' : (isCinema ? '在我的影视中快速筛选标题…' : '在我的动画中快速筛选标题…')}
+                    aria-label={isManga ? '筛选漫画' : (isCinema ? '筛选影视' : '筛选动画')}
                   />
                   {filterQuery && (
                     <button
@@ -784,7 +951,7 @@ export default function Me() {
                           className={'space-pill-sm' + (favStatusFilter === st ? ' active' : '')}
                           onClick={() => setFavStatusFilter(st)}
                         >
-                          {st === 'all' ? '全部状态' : st === 'WATCHING' ? '在追' : (isManga ? '已读完' : '已看完')}
+                          {st === 'all' ? '全部状态' : st === 'WATCHING' ? (isCinema ? '在看' : '在追') : (isManga ? '已读完' : '已看完')}
                         </button>
                       ))}
                     </div>
@@ -863,17 +1030,19 @@ export default function Me() {
                         compact
                         tone={isManga ? 'rose' : 'cyan'}
                         icon={isManga ? <BookOpenIcon size={22} /> : <PlayIcon size={22} />}
-                        title={isManga ? '还没有正在读的漫画' : '还没有正在追的动画'}
+                        title={isManga ? '还没有正在读的漫画' : (isCinema ? '还没有正在看的影视' : '还没有正在追的动画')}
                         description={isManga
                           ? '打开任意漫画章节翻阅后，这里会自动同步章节与页码，随时一键续读。'
-                          : '播放任意番剧剧集后，这里会自动记录集数与精确秒数，随时一键续播。'}
+                          : isCinema
+                            ? '在影视空间播放任意电影或剧集后，登录态会自动同步集数与精确进度，跨设备一键续播。'
+                            : '播放任意番剧剧集后，这里会自动记录集数与精确秒数，随时一键续播。'}
                         action={
-                          <Link to={isManga ? '/manga' : '/'} className={'btn pill ' + (isManga ? 'space-btn-rose' : '')}>
-                            {isManga ? '去漫画发现页 →' : '去番剧首页 →'}
+                          <Link to={isManga ? '/manga' : (isCinema ? '/cinema' : '/')} className={'btn pill ' + (isManga ? 'space-btn-rose' : '')}>
+                            {isManga ? '去漫画发现页 →' : (isCinema ? '去影视空间 →' : '去番剧首页 →')}
                           </Link>
                         }
                       />
-                      {!isManga && !needle && quickAnimePicks.length > 0 && (
+                      {!isManga && !isCinema && !needle && quickAnimePicks.length > 0 && (
                         <div className="me-quick-picks">
                           <div className="me-qp-head">
                             <span>本季高分推荐 · 点击立即开看</span>
@@ -916,7 +1085,7 @@ export default function Me() {
                           : activitySummary(a)
                         return (
                           <Link
-                            key={`${a.type}-${a.source ?? ''}-${a.workId ?? a.catalogItemId ?? a.mangaId ?? a.animationId}`}
+                            key={`${a.type}-${a.source ?? ''}-${a.vodId ?? a.workId ?? a.catalogItemId ?? a.mangaId ?? a.animationId}`}
                             to={activityLink(a)}
                             className="work-card"
                           >
@@ -951,7 +1120,7 @@ export default function Me() {
                         const srcBadge = isManga ? sourceShortLabel(a.source, a.type === 'work-read') : ''
                         return (
                           <div
-                            key={`${a.type}-${a.source ?? ''}-${a.workId ?? a.catalogItemId ?? a.mangaId ?? a.animationId}`}
+                            key={`${a.type}-${a.source ?? ''}-${a.vodId ?? a.workId ?? a.catalogItemId ?? a.mangaId ?? a.animationId}`}
                             className="space-list-row"
                           >
                             <Link to={activityLink(a)} className="space-row-thumb">
@@ -988,8 +1157,8 @@ export default function Me() {
                   <h2>
                     <span className={'space-accent-bar ' + (tab === 'completed' ? 'is-pub' : (isManga ? 'is-rose' : 'is-cyan'))} />
                     {tab === 'completed'
-                      ? (isManga ? '已读完漫画' : '已看完番剧')
-                      : (isManga ? '我的漫画书架' : '我的追番列表')}
+                      ? (isManga ? '已读完漫画' : (isCinema ? '已看完影视' : '已看完番剧'))
+                      : (isManga ? '我的漫画书架' : (isCinema ? '我的影视收藏' : '我的追番列表'))}
                     <span className="space-sec-count tabular-nums">{shownFavs.length}</span>
                   </h2>
                 </div>
@@ -1000,17 +1169,19 @@ export default function Me() {
                       compact
                       tone={isManga ? 'rose' : 'cyan'}
                       icon={<BookmarkIcon size={22} />}
-                      title={isManga ? '当前筛选下暂无漫画收藏' : '当前筛选下暂无追番收藏'}
+                      title={isManga ? '当前筛选下暂无漫画收藏' : (isCinema ? '当前筛选下暂无影视收藏' : '当前筛选下暂无追番收藏')}
                       description={isManga
                         ? '在漫画详情页点击「加入书架」或「标为已读完」，就能在这里分类管理。'
-                        : '在番剧详情页或首页点击「追番」，就能在这里追踪排期与更新状态。'}
+                        : isCinema
+                          ? '在影视播放页点击「收藏影视」或「标为已看完」，就能在这里统一管理与一键续播。'
+                          : '在番剧详情页或首页点击「追番」，就能在这里追踪排期与更新状态。'}
                       action={
-                        <Link to={isManga ? '/manga' : '/index'} className={'btn pill ' + (isManga ? 'space-btn-rose' : '')}>
-                          {isManga ? '发现漫画 →' : '发现番剧 →'}
+                        <Link to={isManga ? '/manga' : (isCinema ? '/cinema' : '/index')} className={'btn pill ' + (isManga ? 'space-btn-rose' : '')}>
+                          {isManga ? '发现漫画 →' : (isCinema ? '发现影视 →' : '发现番剧 →')}
                         </Link>
                       }
                     />
-                    {!isManga && tab === 'favorites' && !needle && quickAnimePicks.length > 0 && (
+                    {!isManga && !isCinema && tab === 'favorites' && !needle && quickAnimePicks.length > 0 && (
                       <div className="me-quick-picks">
                         <div className="me-qp-head">
                           <span>本季高分推荐 · 点击立即开看或追番</span>
@@ -1060,14 +1231,14 @@ export default function Me() {
                               <div className="work-card-title">{f.title}</div>
                               <div className="row-between" style={{ marginTop: 6 }}>
                                 <span className="muted tabular-nums" style={{ fontSize: 11.5 }}>
-                                  {fmtDate(f.createdAt) || (isManga ? '书架' : '追番')}
+                                  {fmtDate(f.createdAt) || (isManga ? '书架' : (isCinema ? '影视' : '追番'))}
                                 </span>
                                 <button
                                   type="button"
                                   className="fav-status-btn"
                                   onClick={e => { e.preventDefault(); void toggleFavoriteStatus(f) }}
                                 >
-                                  {done ? '改回在追' : (isManga ? '标已读完' : '标已看完')}
+                                  {done ? (isCinema ? '改回在看' : '改回在追') : (isManga ? '标已读完' : '标已看完')}
                                 </button>
                               </div>
                             </div>
@@ -1098,7 +1269,7 @@ export default function Me() {
                             <div className="space-row-top">
                               <Link to={favLink(f)} className="space-row-title">{f.title}</Link>
                               <span className={'space-tag ' + (done ? 'is-done' : 'is-watching')}>
-                                {done ? (isManga ? '已读完' : '已看完') : '在追'}
+                                {done ? (isManga ? '已读完' : '已看完') : (isCinema ? '在看' : '在追')}
                               </span>
                             </div>
                             <div className="space-row-sub tabular-nums">
@@ -1111,7 +1282,7 @@ export default function Me() {
                               className="btn ghost mini"
                               onClick={() => void toggleFavoriteStatus(f)}
                             >
-                              {done ? '改回在追' : (isManga ? '标已读完' : '标已看完')}
+                              {done ? (isCinema ? '改回在看' : '改回在追') : (isManga ? '标已读完' : '标已看完')}
                             </button>
                             <button
                               type="button"
@@ -1134,7 +1305,7 @@ export default function Me() {
                 <div className="space-sec-head">
                   <h2>
                     <span className="space-accent-bar is-amber" />
-                    {isManga ? '漫画阅读历史' : '动画观看历史'}
+                    {isManga ? '漫画阅读历史' : (isCinema ? '影视观看历史' : '动画观看历史')}
                     <span className="space-sec-count tabular-nums">{shownHistory.length}</span>
                   </h2>
                 </div>
@@ -1142,8 +1313,8 @@ export default function Me() {
                 {groupedHistory.length === 0 ? (
                   <div className="space-empty">
                     <span className="space-empty-ico"><ClockIcon size={22} /></span>
-                    <h3>{isManga ? '暂无漫画阅读记录' : '暂无动画观看记录'}</h3>
-                    <p>{isManga ? '翻阅漫画章节后，会按日期自动归档在这里。' : '观看番剧后，会按日期自动归档在这里。'}</p>
+                    <h3>{isManga ? '暂无漫画阅读记录' : (isCinema ? '暂无影视观看记录' : '暂无动画观看记录')}</h3>
+                    <p>{isManga ? '翻阅漫画章节后，会按日期自动归档在这里。' : (isCinema ? '观看影视后，会按日期自动归档在这里并支持续播。' : '观看番剧后，会按日期自动归档在这里。')}</p>
                   </div>
                 ) : (
                   <div className="space-history-groups">
@@ -1156,7 +1327,7 @@ export default function Me() {
                         <div className="space-list-rows">
                           {group.items.map(a => (
                             <div
-                              key={`${a.type}-${a.episodeId ?? a.chapterId ?? a.animationId}-${a.updatedAt}`}
+                              key={`${a.type}-${a.source ?? ''}-${a.vodId ?? a.episodeId ?? a.chapterId ?? a.animationId}-${a.updatedAt}`}
                               className="space-list-row"
                             >
                               <Link to={activityLink(a)} className="space-row-thumb">
@@ -1185,9 +1356,61 @@ export default function Me() {
             )}
           </div>
 
-          {/* 右侧边栏（324px，按动画/漫画频道完全独立定制） */}
-          <aside className="space-sidebar" aria-label={isManga ? '漫画书架概览与阅读偏好' : '追更雷达与追番偏好'}>
-            {isManga ? (
+          {/* 右侧边栏（324px，按动画/影视/漫画频道完全独立定制） */}
+          <aside className="space-sidebar" aria-label={isManga ? '漫画书架概览与阅读偏好' : (isCinema ? '影视空间概览与最近观看' : '追更雷达与追番偏好')}>
+            {isCinema ? (
+              <>
+                <section className="space-side-card">
+                  <div className="space-side-head">
+                    <h3>影视空间概览</h3>
+                    <FilmIcon size={15} className="muted" />
+                  </div>
+                  <div className="space-dna-tiles tabular-nums">
+                    <div className="space-dna-tile">
+                      <span className="space-dna-k">涉猎影视</span>
+                      <strong className="is-cyan">{split.cinemaWorkTotal} 部</strong>
+                    </div>
+                    <div className="space-dna-tile">
+                      <span className="space-dna-k">已看完</span>
+                      <strong>{split.cinemaCompleted} 部</strong>
+                    </div>
+                  </div>
+                  <div className="space-side-links">
+                    <Link to="/cinema" className="space-side-link">前往影视空间 →</Link>
+                    <Link to="/cinema?ch=douban" className="space-side-link">浏览豆瓣热榜 →</Link>
+                  </div>
+                </section>
+
+                <section className="space-side-card">
+                  <div className="space-side-head">
+                    <h3>最近观看影视</h3>
+                    <ClockIcon size={15} className="muted" />
+                  </div>
+                  {recentQuick.length === 0 ? (
+                    <p className="space-side-hint">观看电影或剧集后，这里会保留最近 3 部影片的一键续播入口。</p>
+                  ) : (
+                    <ul className="space-recent-list">
+                      {recentQuick.map(a => (
+                        <li key={`rec-c-${a.source ?? ''}-${a.vodId ?? a.title}`}>
+                          <Link to={activityLink(a)} className="space-recent-item">
+                            <div className="space-recent-thumb">
+                              <CoverImage src={a.coverUrl} alt={a.title} />
+                            </div>
+                            <div className="space-recent-info">
+                              <div className="space-recent-title">{a.title}</div>
+                              <div className="space-recent-sub">
+                                <span className="space-mini-dot is-cyan" />
+                                <span>{activitySummary(a)}</span>
+                              </div>
+                            </div>
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              </>
+            ) : isManga ? (
               <>
                 {/* 漫画卡 1：书架来源概览 */}
                 <section className="space-side-card">

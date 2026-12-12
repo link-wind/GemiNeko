@@ -30,7 +30,14 @@ public class FavoriteRepository {
 
     public record FavoriteRow(String type, String title, String coverUrl, UUID workId,
                               String source, String mangaId, UUID catalogItemId,
-                              String status, Instant createdAt) {}
+                              String status, Instant createdAt,
+                              String cinemaSourceKey, String cinemaVodId) {
+        public FavoriteRow(String type, String title, String coverUrl, UUID workId,
+                           String source, String mangaId, UUID catalogItemId,
+                           String status, Instant createdAt) {
+            this(type, title, coverUrl, workId, source, mangaId, catalogItemId, status, createdAt, null, null);
+        }
+    }
 
     public void addWork(UUID userId, UUID workId) {
         jdbc.update("""
@@ -99,6 +106,34 @@ public class FavoriteRepository {
                 userId, itemId);
     }
 
+    public void addCinema(UUID userId, String sourceKey, String vodId, String title, String coverUrl) {
+        jdbc.update("""
+                INSERT INTO favorites (id, user_id, cinema_source_key, cinema_vod_id, cinema_title, cinema_cover_url)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT (user_id, cinema_source_key, cinema_vod_id) WHERE cinema_vod_id IS NOT NULL DO UPDATE SET
+                    cinema_title = COALESCE(NULLIF(EXCLUDED.cinema_title, ''), favorites.cinema_title),
+                    cinema_cover_url = COALESCE(NULLIF(EXCLUDED.cinema_cover_url, ''), favorites.cinema_cover_url)
+                """, UUID.randomUUID(), userId, sourceKey, vodId, title, coverUrl);
+    }
+
+    public void setCinemaStatus(UUID userId, String sourceKey, String vodId, String title, String coverUrl, String status) {
+        jdbc.update("""
+                INSERT INTO favorites
+                    (id, user_id, cinema_source_key, cinema_vod_id, cinema_title, cinema_cover_url, status, completed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 'COMPLETED' THEN now() ELSE NULL END)
+                ON CONFLICT (user_id, cinema_source_key, cinema_vod_id) WHERE cinema_vod_id IS NOT NULL DO UPDATE SET
+                    cinema_title = COALESCE(NULLIF(EXCLUDED.cinema_title, ''), favorites.cinema_title),
+                    cinema_cover_url = COALESCE(NULLIF(EXCLUDED.cinema_cover_url, ''), favorites.cinema_cover_url),
+                    status = EXCLUDED.status,
+                    completed_at = EXCLUDED.completed_at
+                """, UUID.randomUUID(), userId, sourceKey, vodId, title, coverUrl, status, status);
+    }
+
+    public void removeCinema(UUID userId, String sourceKey, String vodId) {
+        jdbc.update("DELETE FROM favorites WHERE user_id = ? AND cinema_source_key = ? AND cinema_vod_id = ?",
+                userId, sourceKey, vodId);
+    }
+
     public boolean catalogItemExists(UUID itemId) {
         Integer n = jdbc.queryForObject(
                 "SELECT count(*) FROM external_catalog_items WHERE id = ?", Integer.class, itemId);
@@ -162,6 +197,25 @@ public class FavoriteRepository {
                     rs.getString("cover_url"), null, null, null,
                     rs.getObject("catalog_item_id", UUID.class), rs.getString("status"),
                     toInstant(rs.getObject("created_at", OffsetDateTime.class))),
+                    userId));
+        }
+        if (type == null || type.isBlank() || "all".equals(type) || "cinema".equals(type)) {
+            rows.addAll(jdbc.query("""
+                    SELECT 'cinema' AS type,
+                           COALESCE(NULLIF(f.cinema_title, ''), NULLIF(p.title, ''), f.cinema_vod_id) AS title,
+                           COALESCE(NULLIF(f.cinema_cover_url, ''), NULLIF(p.cover_url, '')) AS cover_url,
+                           f.cinema_source_key, f.cinema_vod_id, f.status, f.created_at
+                      FROM favorites f
+                      LEFT JOIN cinema_watch_progress p
+                             ON p.user_id = f.user_id
+                            AND p.source_key = f.cinema_source_key
+                            AND p.vod_id = f.cinema_vod_id
+                     WHERE f.user_id = ? AND f.cinema_vod_id IS NOT NULL
+                    """, (rs, i) -> new FavoriteRow(rs.getString("type"), rs.getString("title"),
+                    rs.getString("cover_url"), null, rs.getString("cinema_source_key"),
+                    null, null, rs.getString("status"),
+                    toInstant(rs.getObject("created_at", OffsetDateTime.class)),
+                    rs.getString("cinema_source_key"), rs.getString("cinema_vod_id")),
                     userId));
         }
         rows.sort(Comparator.comparing(FavoriteRow::createdAt).reversed());

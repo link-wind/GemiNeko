@@ -1,11 +1,12 @@
 import {
-  Activity, Download, Edit3, Film, Plus, RefreshCw, Trash2, Upload,
+  Activity, Download, Edit3, Eye, Film, Link2, Plus, RefreshCw, Trash2, Upload,
 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import {
   ApiError,
   cinemaApi,
   type AdminCinemaSource,
+  type CinemaSubscriptionImportResult,
   type MoonTvImportResult,
 } from '../api'
 import { useToast } from './Toast'
@@ -34,11 +35,15 @@ export default function CinemaSourceAdmin() {
   const [busy, setBusy] = useState(false)
   const [busyRowIds, setBusyRowIds] = useState<Record<string, boolean>>({})
 
-  // MoonTV 批量导入
+  // MoonTV JSON / 远端订阅 / Base58 批量导入
   const [showImport, setShowImport] = useState(false)
+  const [importKind, setImportKind] = useState<'json' | 'subscription'>('json')
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge')
   const [importJson, setImportJson] = useState('')
   const [importResult, setImportResult] = useState<MoonTvImportResult | null>(null)
+  const [subUrl, setSubUrl] = useState('')
+  const [subRawText, setSubRawText] = useState('')
+  const [subResult, setSubResult] = useState<CinemaSubscriptionImportResult | null>(null)
 
   // 单条新增/编辑表单
   const [showForm, setShowForm] = useState(false)
@@ -225,6 +230,52 @@ export default function CinemaSourceAdmin() {
     }
   }
 
+  async function submitSubscriptionImport(dryRun: boolean) {
+    const trimmedUrl = subUrl.trim()
+    const trimmedRaw = subRawText.trim()
+    if (!trimmedUrl && !trimmedRaw) {
+      setError('请输入远端订阅 URL 或粘贴 Base58 / JSON 配置文本。')
+      return
+    }
+    if (trimmedUrl && trimmedRaw) {
+      setError('订阅 URL 与粘贴文本请二选一（清空其中一项再提交）。')
+      return
+    }
+    setBusy(true)
+    setError('')
+    setSubResult(null)
+    try {
+      const res = await cinemaApi.adminImportSubscription({
+        url: trimmedUrl || undefined,
+        rawText: trimmedRaw || undefined,
+        mode: importMode,
+        dryRun,
+      })
+      setSubResult(res)
+      if (dryRun) {
+        showToast(
+          `预检完成（${res.format.toUpperCase()}）：预计新增 ${res.imported}、更新 ${res.updated}、跳过 ${res.skipped}`
+          + (res.rejected.length > 0 ? `、拦截 ${res.rejected.length}` : ''),
+          'info',
+        )
+      } else {
+        showToast(
+          `订阅导入完成（${res.format.toUpperCase()}）：新增 ${res.imported}、更新 ${res.updated}、跳过 ${res.skipped}`
+          + (res.deleted > 0 ? `、清理 ${res.deleted}` : '')
+          + (res.rejected.length > 0 ? `、拦截 ${res.rejected.length}` : ''),
+          res.rejected.length > 0 ? 'info' : 'success',
+        )
+        await load(true)
+      }
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : '远端订阅解析或导入失败'
+      setError(msg)
+      showToast(msg, 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function exportMoonTv() {
     setBusy(true)
     try {
@@ -242,6 +293,7 @@ export default function CinemaSourceAdmin() {
       if (copied) {
         showToast('已复制 MoonTV config.json 到剪贴板', 'success')
       } else {
+        setImportKind('json')
         setImportJson(text)
         setShowImport(true)
         showToast('剪贴板不可用，已将导出的 MoonTV JSON 填入下方文本框', 'info')
@@ -262,7 +314,7 @@ export default function CinemaSourceAdmin() {
             <span className="space-sec-count tabular-nums">{sources.length}</span>
           </h2>
           <p className="muted">
-            管理电影/剧集多源聚合片源，支持直接粘贴标准 MoonTV <code>config.json</code>（<code>api_site</code>）批量导入、公网 SSRF 校验与实时测活。
+            管理电影/剧集多源聚合片源，支持 MoonTV <code>config.json</code>、远端订阅 URL 与 Base58 配置预检/批量导入、公网 SSRF 校验与实时测活。
           </p>
         </div>
         <div className="row-inline" style={{ gap: 8, flexWrap: 'wrap' }}>
@@ -273,7 +325,7 @@ export default function CinemaSourceAdmin() {
             disabled={busy}
           >
             <Upload size={13} />
-            <span>{showImport ? '收起导入' : '导入 MoonTV JSON'}</span>
+            <span>{showImport ? '收起导入' : '导入片源 / 订阅'}</span>
           </button>
           <button type="button" className="mini ghost" onClick={startCreate} disabled={busy}>
             <Plus size={13} />
@@ -292,11 +344,22 @@ export default function CinemaSourceAdmin() {
 
       {error && <p className="error" role="alert">{error}</p>}
 
-      {/* MoonTV JSON 批量导入框 */}
+      {/* MoonTV JSON / 远端订阅 / Base58 批量导入框 */}
       {showImport && (
         <div className="set-import-box" style={{ marginBottom: 14 }}>
-          <div className="row-between" style={{ flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
-            <strong>粘贴 MoonTV config.json</strong>
+          <div className="row-between" style={{ flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+            <SegmentedTabs
+              layoutId="cinema-import-kind"
+              ariaLabel="导入方式"
+              size="sm"
+              tone="cyan"
+              value={importKind}
+              onChange={v => { setImportKind(v); setError('') }}
+              items={[
+                { value: 'json', label: '粘贴 MoonTV JSON' },
+                { value: 'subscription', label: '远端订阅 / Base58' },
+              ]}
+            />
             <SegmentedTabs
               layoutId="cinema-import-mode"
               ariaLabel="MoonTV 导入模式"
@@ -310,43 +373,130 @@ export default function CinemaSourceAdmin() {
               ]}
             />
           </div>
-          <textarea
-            className="cinema-admin-textarea"
-            value={importJson}
-            onChange={e => setImportJson(e.target.value)}
-            placeholder={SAMPLE_MOONTV_PLACEHOLDER}
-            aria-label="MoonTV config.json 内容"
-          />
-          <div className="row-inline" style={{ gap: 8, marginTop: 10 }}>
-            <button
-              type="button"
-              className="pill"
-              disabled={busy || !importJson.trim()}
-              onClick={() => void submitMoonTvImport()}
-            >
-              {busy ? '导入中…' : '校验并导入'}
-            </button>
-            <button type="button" className="ghost pill" onClick={() => setShowImport(false)}>
-              取消
-            </button>
-          </div>
-          {importResult && (
-            <div className="set-status-note" style={{ marginTop: 10 }}>
-              <div>
-                导入汇总（{importResult.mode}）：新增 <strong>{importResult.imported}</strong>、
-                更新 <strong>{importResult.updated}</strong>、
-                未变更跳过 <strong>{importResult.skipped}</strong>
-                {importResult.deleted > 0 && <>、移除旧源 <strong>{importResult.deleted}</strong></>}
-                {importResult.rejected.length > 0 && <>、安全拦截 <strong>{importResult.rejected.length}</strong></>}
+
+          {importKind === 'json' ? (
+            <>
+              <textarea
+                className="cinema-admin-textarea"
+                value={importJson}
+                onChange={e => setImportJson(e.target.value)}
+                placeholder={SAMPLE_MOONTV_PLACEHOLDER}
+                aria-label="MoonTV config.json 内容"
+              />
+              <div className="row-inline" style={{ gap: 8, marginTop: 10 }}>
+                <button
+                  type="button"
+                  className="pill"
+                  disabled={busy || !importJson.trim()}
+                  onClick={() => void submitMoonTvImport()}
+                >
+                  {busy ? '导入中…' : '校验并导入'}
+                </button>
+                <button type="button" className="ghost pill" onClick={() => setShowImport(false)}>
+                  取消
+                </button>
               </div>
-              {importResult.rejected.length > 0 && (
-                <ul style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12 }}>
-                  {importResult.rejected.map((r, i) => (
-                    <li key={`${r.key}-${i}`}><code>{r.key || '(空 key)'}</code>：{r.reason}</li>
-                  ))}
-                </ul>
+              {importResult && (
+                <div className="set-status-note" style={{ marginTop: 10 }}>
+                  <div>
+                    导入汇总（{importResult.mode}）：新增 <strong>{importResult.imported}</strong>、
+                    更新 <strong>{importResult.updated}</strong>、
+                    未变更跳过 <strong>{importResult.skipped}</strong>
+                    {importResult.deleted > 0 && <>、移除旧源 <strong>{importResult.deleted}</strong></>}
+                    {importResult.rejected.length > 0 && <>、安全拦截 <strong>{importResult.rejected.length}</strong></>}
+                  </div>
+                  {importResult.rejected.length > 0 && (
+                    <ul style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12 }}>
+                      {importResult.rejected.map((r, i) => (
+                        <li key={`${r.key}-${i}`}><code>{r.key || '(空 key)'}</code>：{r.reason}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               )}
-            </div>
+            </>
+          ) : (
+            <>
+              <div style={{ display: 'grid', gap: 10 }}>
+                <label style={{ display: 'grid', gap: 5, fontSize: 12.5 }}>
+                  <span className="row-inline" style={{ gap: 6 }}>
+                    <Link2 size={13} />
+                    <span>远端订阅地址（公网 HTTPS/HTTP，自动识别 JSON 或 Base58 编码）</span>
+                  </span>
+                  <input
+                    type="url"
+                    placeholder="https://example.com/moontv-config.json 或 Base58 订阅链接"
+                    value={subUrl}
+                    onChange={e => setSubUrl(e.target.value)}
+                  />
+                </label>
+                <label style={{ display: 'grid', gap: 5, fontSize: 12.5 }}>
+                  <span>或直接粘贴 Base58 编码 / JSON 文本（与上方地址二选一）</span>
+                  <textarea
+                    className="cinema-admin-textarea"
+                    style={{ minHeight: 110 }}
+                    value={subRawText}
+                    onChange={e => setSubRawText(e.target.value)}
+                    placeholder="粘贴 Base58 编码字符串或标准 MoonTV JSON…"
+                    aria-label="Base58 或 JSON 订阅文本"
+                  />
+                </label>
+              </div>
+              <div className="row-inline" style={{ gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="ghost pill"
+                  disabled={busy || (!subUrl.trim() && !subRawText.trim())}
+                  onClick={() => void submitSubscriptionImport(true)}
+                >
+                  <Eye size={13} />
+                  <span>{busy ? '解析中…' : '预览解析（不入库）'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="pill"
+                  disabled={busy || (!subUrl.trim() && !subRawText.trim())}
+                  onClick={() => void submitSubscriptionImport(false)}
+                >
+                  {busy ? '导入中…' : '确认导入'}
+                </button>
+                <button type="button" className="ghost pill" onClick={() => setShowImport(false)}>
+                  取消
+                </button>
+              </div>
+              {subResult && (
+                <div className="set-status-note" style={{ marginTop: 10 }}>
+                  <div>
+                    {subResult.dryRun ? '预检预览' : '已执行导入'}（{subResult.format.toUpperCase()} / {subResult.mode}）：
+                    新增 <strong>{subResult.imported}</strong>、
+                    更新 <strong>{subResult.updated}</strong>、
+                    未变更跳过 <strong>{subResult.skipped}</strong>
+                    {subResult.deleted > 0 && <>、将移除旧源 <strong>{subResult.deleted}</strong></>}
+                    {subResult.rejected.length > 0 && <>、安全拦截 <strong>{subResult.rejected.length}</strong></>}
+                  </div>
+                  {subResult.preview.length > 0 && (
+                    <ul style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12, maxHeight: 160, overflowY: 'auto' }}>
+                      {subResult.preview.slice(0, 30).map(item => (
+                        <li key={item.key}>
+                          <code>[{item.action}]</code> <strong>{item.name}</strong>（<code>{item.key}</code>）
+                          {item.isAdult && ' [18+]'}
+                        </li>
+                      ))}
+                      {subResult.preview.length > 30 && (
+                        <li className="muted">…其余 {subResult.preview.length - 30} 条已省略</li>
+                      )}
+                    </ul>
+                  )}
+                  {subResult.rejected.length > 0 && (
+                    <ul style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12 }}>
+                      {subResult.rejected.map((r, i) => (
+                        <li key={`${r.key}-${i}`}><code>{r.key || '(空 key)'}</code>：{r.reason}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </>
           )}
         </div>
       )}

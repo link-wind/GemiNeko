@@ -2,6 +2,8 @@ package com.mangashelf.external.cinema;
 
 import com.mangashelf.external.provider.CoverCacheService;
 import com.mangashelf.external.provider.CoverResponseSupport;
+import org.springframework.http.CacheControl;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -11,25 +13,31 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
-/** 影视专区公开只读控制器（访客免登录可访问：能力声明、三通道发现、安全海报代理、多源搜索与详情）。 */
+/** 影视专区公开只读控制器（访客免登录可访问：能力声明、三通道发现、安全海报代理、多源搜索、详情与受控 HLS 清洗代理）。 */
 @RestController
 @RequestMapping("/api/v1/cinema")
 @Validated
 public class CinemaController {
 
+    private static final MediaType HLS_MEDIA_TYPE = MediaType.parseMediaType("application/vnd.apple.mpegurl;charset=UTF-8");
+
     private final CinemaAggregationService aggregation;
     private final DoubanCinemaService douban;
     private final TmdbCinemaService tmdb;
+    private final CinemaHlsProxyService hlsProxy;
 
     public CinemaController(CinemaAggregationService aggregation,
                             DoubanCinemaService douban,
-                            TmdbCinemaService tmdb) {
+                            TmdbCinemaService tmdb,
+                            CinemaHlsProxyService hlsProxy) {
         this.aggregation = aggregation;
         this.douban = douban;
         this.tmdb = tmdb;
+        this.hlsProxy = hlsProxy;
     }
 
     @GetMapping("/capabilities")
@@ -122,5 +130,34 @@ public class CinemaController {
             return ResponseEntity.notFound().build();
         }
         return CoverResponseSupport.serveCover(cover.bytes(), cover.contentType(), ifNoneMatch);
+    }
+
+    @GetMapping("/hls/playlist")
+    public ResponseEntity<String> hlsPlaylist(
+            @RequestParam String sourceKey,
+            @RequestParam String vodId,
+            @RequestParam(defaultValue = "0") int line,
+            @RequestParam(defaultValue = "0") int ep,
+            @RequestParam(defaultValue = "true") boolean adFilter,
+            @RequestParam(defaultValue = "false") boolean includeAdult) {
+        CinemaHlsProxyService.PlaylistResponse resp =
+                hlsProxy.fetchEpisodePlaylist(sourceKey, vodId, line, ep, adFilter, includeAdult);
+        return buildPlaylistResponse(resp);
+    }
+
+    @GetMapping("/hls/variant")
+    public ResponseEntity<String> hlsVariant(@RequestParam String token) {
+        CinemaHlsProxyService.PlaylistResponse resp = hlsProxy.fetchVariantPlaylist(token);
+        return buildPlaylistResponse(resp);
+    }
+
+    private static ResponseEntity<String> buildPlaylistResponse(CinemaHlsProxyService.PlaylistResponse resp) {
+        return ResponseEntity.ok()
+                .contentType(HLS_MEDIA_TYPE)
+                .cacheControl(CacheControl.maxAge(Duration.ofSeconds(60)).cachePrivate())
+                .header("X-Cinema-Ad-Removed", String.valueOf(resp.removedSegments()))
+                .header("X-Cinema-Ad-Duration-Sec", String.valueOf(resp.removedDurationSec()))
+                .header("X-Cinema-Ad-Filter", resp.filterState())
+                .body(resp.content());
     }
 }

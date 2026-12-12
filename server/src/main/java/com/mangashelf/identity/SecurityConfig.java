@@ -47,6 +47,9 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http, TokenService tokenService) throws Exception {
         var notifications = PathPatternRequestMatcher.withDefaults().matcher("/api/v1/me/notifications/**");
+        var cinemaProgressRoot = PathPatternRequestMatcher.withDefaults().matcher("/api/v1/me/cinema-progress");
+        var cinemaProgressSub = PathPatternRequestMatcher.withDefaults().matcher("/api/v1/me/cinema-progress/**");
+        var favoritesSub = PathPatternRequestMatcher.withDefaults().matcher("/api/v1/me/favorites/**");
         var adminCinemaRoot = PathPatternRequestMatcher.withDefaults().matcher("/api/v1/admin/cinema/sources");
         var adminCinemaSub = PathPatternRequestMatcher.withDefaults().matcher("/api/v1/admin/cinema/sources/**");
         var trustResolver = new AuthenticationTrustResolverImpl();
@@ -109,9 +112,11 @@ public class SecurityConfig {
                                 "/api/v1/external-episodes/*/resolve",
                                 "/api/v1/catalog-items/*/extra-lines")
                         .permitAll()
-                        // 个人站内通知收件箱与影视片源管理端仅面向交互式浏览器会话，禁止外部受限 Bearer API Token 访问（DESIGN 17.1）
+                        // 个人站内通知、个人收藏、个人影视进度与影视片源管理端仅面向交互式浏览器会话，禁止外部受限 Bearer API Token 越权（DESIGN 17.1）
                         .requestMatchers(
                                 "/api/v1/me/notifications", "/api/v1/me/notifications/**",
+                                "/api/v1/me/cinema-progress", "/api/v1/me/cinema-progress/**",
+                                "/api/v1/me/favorites", "/api/v1/me/favorites/**",
                                 "/api/v1/admin/cinema/sources", "/api/v1/admin/cinema/sources/**")
                         .access((authentication, context) -> {
                             var currentAuth = authentication.get();
@@ -129,9 +134,12 @@ public class SecurityConfig {
                         .authenticationEntryPoint((req, res, ex) ->
                                 writeError(res, 401, "UNAUTHENTICATED", "需要登录。"))
                         .accessDeniedHandler((req, res, ex) -> {
-                            // CSRF 检查先于授权检查，未登录访客写通知或影视管理端点仍返回 401。
+                            // CSRF 检查先于授权检查，未登录访客写个人或影视管理端点仍返回 401。
                             var authentication = SecurityContextHolder.getContext().getAuthentication();
                             boolean guest401Path = notifications.matches(req)
+                                    || cinemaProgressRoot.matches(req)
+                                    || cinemaProgressSub.matches(req)
+                                    || favoritesSub.matches(req)
                                     || adminCinemaRoot.matches(req)
                                     || adminCinemaSub.matches(req);
                             if (guest401Path && !trustResolver.isAuthenticated(authentication)) {

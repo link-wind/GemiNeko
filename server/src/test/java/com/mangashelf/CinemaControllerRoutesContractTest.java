@@ -1,6 +1,7 @@
 package com.mangashelf;
 
 import com.mangashelf.external.cinema.CinemaController;
+import com.mangashelf.external.cinema.CinemaProgressController;
 import com.mangashelf.external.cinema.CinemaSourceController;
 import com.mangashelf.identity.AuthUser;
 import com.mangashelf.identity.OptionalAuthUser;
@@ -19,8 +20,9 @@ import java.util.TreeSet;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * 影视专区 Phase 1 路由与鉴权契约护栏：
- * 锁定 CinemaController（12 条公开只读 GET 路由）与 CinemaSourceController（8 条管理员鉴权路由）。
+ * 影视专区路由与鉴权契约护栏：
+ * 锁定 CinemaController（14 条公开只读 GET 路由）、CinemaSourceController（9 条管理员鉴权路由）
+ * 与 CinemaProgressController（4 条登录态影视进度路由）。
  */
 class CinemaControllerRoutesContractTest {
 
@@ -36,7 +38,9 @@ class CinemaControllerRoutesContractTest {
             "GET /api/v1/cinema/douban-poster",
             "GET /api/v1/cinema/tmdb/genres",
             "GET /api/v1/cinema/tmdb/discover",
-            "GET /api/v1/cinema/tmdb-poster"
+            "GET /api/v1/cinema/tmdb-poster",
+            "GET /api/v1/cinema/hls/playlist",
+            "GET /api/v1/cinema/hls/variant"
     ));
 
     private static final Set<String> EXPECTED_ADMIN_ROUTES = new TreeSet<>(Set.of(
@@ -45,18 +49,28 @@ class CinemaControllerRoutesContractTest {
             "PUT /api/v1/admin/cinema/sources/{id}",
             "DELETE /api/v1/admin/cinema/sources/{id}",
             "POST /api/v1/admin/cinema/sources/import-moontv",
+            "POST /api/v1/admin/cinema/sources/import-subscription",
             "GET /api/v1/admin/cinema/sources/export-moontv",
             "POST /api/v1/admin/cinema/sources/{id}/check",
             "POST /api/v1/admin/cinema/sources/check-all"
     ));
 
+    private static final Set<String> EXPECTED_PROGRESS_ROUTES = new TreeSet<>(Set.of(
+            "PUT /api/v1/me/cinema-progress",
+            "GET /api/v1/me/cinema-progress",
+            "GET /api/v1/me/cinema-progress/item",
+            "DELETE /api/v1/me/cinema-progress/item"
+    ));
+
     @Test
-    void cinemaControllersPreserveAll20RoutesAndAuthBoundaries() {
+    void cinemaControllersPreserveAll27RoutesAndAuthBoundaries() {
         Set<String> actualPublic = collectRoutes(CinemaController.class, false);
         Set<String> actualAdmin = collectRoutes(CinemaSourceController.class, true);
+        Set<String> actualProgress = collectRoutes(CinemaProgressController.class, true);
 
         assertEquals(EXPECTED_PUBLIC_ROUTES, actualPublic, "CinemaController 公开路由集合不匹配");
         assertEquals(EXPECTED_ADMIN_ROUTES, actualAdmin, "CinemaSourceController 管理员路由集合不匹配");
+        assertEquals(EXPECTED_PROGRESS_ROUTES, actualProgress, "CinemaProgressController 进度路由集合不匹配");
     }
 
     private static Set<String> collectRoutes(Class<?> controller, boolean expectAuthUser) {

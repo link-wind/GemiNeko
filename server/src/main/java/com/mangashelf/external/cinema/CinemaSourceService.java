@@ -1,13 +1,27 @@
 package com.mangashelf.external.cinema;
 
 import com.mangashelf.config.ApiException;
+import com.mangashelf.config.ExternalHttpClients;
 import com.mangashelf.config.MangaShelfProperties;
+import com.mangashelf.config.ProviderResilienceGuard;
+import com.mangashelf.config.ProviderUnavailableException;
 import jakarta.annotation.PreDestroy;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -37,6 +51,11 @@ public class CinemaSourceService {
     private static final Pattern SOURCE_KEY_PATTERN = Pattern.compile("^[a-z0-9][a-z0-9_-]{0,63}$");
     private static final int MAX_NAME_LEN = 120;
     private static final int MAX_IMPORT_ENTRIES = 200;
+    private static final int MAX_SUBSCRIPTION_BYTES = 2 * 1024 * 1024;
+    private static final int MAX_BASE58_DECODED_BYTES = 512 * 1024;
+    private static final int MAX_SUBSCRIPTION_REDIRECTS = 2;
+    private static final Duration SUBSCRIPTION_TIMEOUT = Duration.ofSeconds(10);
+    private static final String SUBSCRIPTION_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
     public record SourceUpsertRequest(
             String sourceKey,
@@ -60,6 +79,34 @@ public class CinemaSourceService {
             List<RejectedSite> rejected) {
     }
 
+    public record SubscriptionImportRequest(
+            String url,
+            String rawText,
+            String mode,
+            Boolean dryRun) {
+    }
+
+    public record SubscriptionPreviewSite(
+            String key,
+            String name,
+            String api,
+            String detail,
+            boolean isAdult,
+            String action) {
+    }
+
+    public record SubscriptionImportResult(
+            String mode,
+            boolean dryRun,
+            String format,
+            int imported,
+            int updated,
+            int skipped,
+            int deleted,
+            List<SubscriptionPreviewSite> preview,
+            List<RejectedSite> rejected) {
+    }
+
     public record MoonTvSiteExport(String api, String name, String detail, boolean is_adult) {
     }
 
@@ -75,26 +122,39 @@ public class CinemaSourceService {
             int priority) {
     }
 
+    private record ValidatedBatch(List<ValidatedSite> valid, List<RejectedSite> rejected) {
+    }
+
     private final CinemaSourceRepository repository;
     private final CinemaUriValidator uriValidator;
     private final MacCmsClient macCmsClient;
     private final CinemaCache cache;
     private final TransactionTemplate tx;
+    private final HttpClient subscriptionHttp;
+    private final ObjectMapper objectMapper;
+    private final ProviderResilienceGuard resilience;
     private final int maxConcurrency;
     private final int sourceTimeoutMs;
     private final ExecutorService checkExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
+    @Autowired
     public CinemaSourceService(CinemaSourceRepository repository,
                                CinemaUriValidator uriValidator,
                                MacCmsClient macCmsClient,
                                CinemaCache cache,
                                TransactionTemplate tx,
+                               ExternalHttpClients httpClients,
+                               ObjectMapper objectMapper,
+                               ObjectProvider<ProviderResilienceGuard> resilienceProvider,
                                MangaShelfProperties props) {
         this.repository = repository;
         this.uriValidator = uriValidator;
         this.macCmsClient = macCmsClient;
         this.cache = cache;
         this.tx = tx;
+        this.subscriptionHttp = httpClients.client(SUBSCRIPTION_TIMEOUT, HttpClient.Redirect.NEVER);
+        this.objectMapper = objectMapper;
+        this.resilience = resilienceProvider == null ? null : resilienceProvider.getIfAvailable();
         MangaShelfProperties.Cinema cfg = props.effectiveCinema();
         this.maxConcurrency = cfg.effectiveMaxConcurrency();
         this.sourceTimeoutMs = cfg.effectiveSourceTimeoutMs();
@@ -191,11 +251,193 @@ public class CinemaSourceService {
         if (body == null || !body.isObject()) {
             throw new ApiException(400, "INVALID_JSON", "导入内容必须是合法的 JSON 对象。");
         }
-        String mode = body.path("mode").asText("merge").trim().toLowerCase(Locale.ROOT);
+        String mode = normalizeImportMode(body.path("mode").asText("merge"));
+        JsonNode configRoot = body.has("config") && body.get("config").isObject() ? body.get("config") : body;
+        ValidatedBatch batch = validateMoonTvSites(configRoot, mode);
+        MoonTvImportResult result = applyValidatedBatch(batch, mode);
+        cache.invalidateAllMacCms();
+        return result;
+    }
+
+    /**
+     * 远端订阅与 Base58 配置预检 / 导入：
+     * - url 与 rawText 二选一；自动识别明文 JSON 与标准 Base58 编码 MoonTV 配置；
+     * - 远端拉取经 Redirect.NEVER（最多 2 跳逐跳 SSRF 校验）、2 MiB 上限、10s 超时与独立断路器保护；
+     * - dryRun=true 时仅做全量校验与差异预览，不写库、不失效缓存。
+     */
+    public SubscriptionImportResult importSubscription(SubscriptionImportRequest req) {
+        if (req == null) {
+            throw new ApiException(400, "INVALID_REQUEST", "请求体不能为空。");
+        }
+        String mode = normalizeImportMode(req.mode());
+        boolean dryRun = Boolean.TRUE.equals(req.dryRun());
+        boolean hasUrl = req.url() != null && !req.url().isBlank();
+        boolean hasRaw = req.rawText() != null && !req.rawText().isBlank();
+        if (hasUrl == hasRaw) {
+            throw new ApiException(400, "INVALID_REQUEST", "请提供订阅地址 url 或粘贴文本 rawText（二者选其一）。");
+        }
+
+        String rawPayload;
+        if (hasUrl) {
+            URI startUri = uriValidator.parseAndValidate(req.url().trim(), "url");
+            rawPayload = fetchSubscriptionBody(startUri);
+        } else {
+            rawPayload = req.rawText();
+            if (rawPayload.getBytes(StandardCharsets.UTF_8).length > MAX_SUBSCRIPTION_BYTES) {
+                throw new ApiException(400, "SUBSCRIPTION_TOO_LARGE", "订阅内容超出 2 MiB 大小上限。");
+            }
+        }
+
+        String trimmed = stripBom(rawPayload).trim();
+        if (trimmed.isEmpty()) {
+            throw new ApiException(400, "EMPTY_SUBSCRIPTION", "订阅内容为空。");
+        }
+
+        String format;
+        String jsonText;
+        if (trimmed.startsWith("{")) {
+            format = "json";
+            jsonText = trimmed;
+        } else {
+            format = "base58";
+            jsonText = Base58Codec.decodeToUtf8(trimmed, MAX_BASE58_DECODED_BYTES);
+            if (jsonText.trim().isEmpty() || !jsonText.trim().startsWith("{")) {
+                throw new ApiException(400, "INVALID_SUBSCRIPTION_JSON", "Base58 解码后的内容不是合法的 JSON 对象。");
+            }
+        }
+
+        JsonNode root;
+        try {
+            root = objectMapper.readTree(jsonText);
+        } catch (Exception e) {
+            throw new ApiException(400, "INVALID_SUBSCRIPTION_JSON", "订阅配置 JSON 解析失败，请检查格式。");
+        }
+        if (root == null || !root.isObject()) {
+            throw new ApiException(400, "INVALID_SUBSCRIPTION_JSON", "订阅配置必须是 JSON 对象。");
+        }
+        JsonNode configRoot = root.has("config") && root.get("config").isObject() ? root.get("config") : root;
+        ValidatedBatch batch = validateMoonTvSites(configRoot, mode);
+
+        // 先计算逐条变更预览（ADD / UPDATE / SKIP）
+        Map<String, CinemaSource> existingByKey = new LinkedHashMap<>();
+        for (CinemaSource s : repository.findAll()) {
+            existingByKey.put(s.sourceKey(), s);
+        }
+        List<SubscriptionPreviewSite> preview = new ArrayList<>(batch.valid().size());
+        int estImported = 0;
+        int estUpdated = 0;
+        int estSkipped = 0;
+        Set<String> keepKeys = new LinkedHashSet<>();
+        for (ValidatedSite site : batch.valid()) {
+            keepKeys.add(site.sourceKey());
+            CinemaSource existing = existingByKey.get(site.sourceKey());
+            String action;
+            if (existing == null) {
+                action = "ADD";
+                estImported++;
+            } else if (isUnchanged(existing, site)) {
+                action = "SKIP";
+                estSkipped++;
+            } else {
+                action = "UPDATE";
+                estUpdated++;
+            }
+            preview.add(new SubscriptionPreviewSite(
+                    site.sourceKey(), site.name(), site.apiUrl(), site.detailUrl(), site.isAdult(), action));
+        }
+        int estDeleted = 0;
+        if ("replace".equals(mode)) {
+            for (String existingKey : existingByKey.keySet()) {
+                if (!keepKeys.contains(existingKey)) {
+                    estDeleted++;
+                }
+            }
+        }
+
+        if (dryRun) {
+            return new SubscriptionImportResult(
+                    mode, true, format, estImported, estUpdated, estSkipped, estDeleted,
+                    List.copyOf(preview), batch.rejected());
+        }
+
+        MoonTvImportResult applied = applyValidatedBatch(batch, mode);
+        cache.invalidateAllMacCms();
+        return new SubscriptionImportResult(
+                mode, false, format, applied.imported(), applied.updated(), applied.skipped(), applied.deleted(),
+                List.copyOf(preview), applied.rejected());
+    }
+
+    private String fetchSubscriptionBody(URI startUri) {
+        ProviderResilienceGuard.CheckedSupplier<String> action = () -> doFetchSubscription(startUri);
+        try {
+            if (resilience != null) {
+                return resilience.execute("cinema:subscription", "fetch", action);
+            }
+            return action.get();
+        } catch (ProviderUnavailableException e) {
+            throw new ApiException(503, "SUBSCRIPTION_UNAVAILABLE", "远端订阅拉取触发保护熔断，请稍后重试。");
+        } catch (ApiException e) {
+            throw e;
+        } catch (HttpTimeoutException e) {
+            throw new ApiException(504, "SUBSCRIPTION_TIMEOUT", "拉取远端订阅超时（10s），请检查网络或改用粘贴导入。");
+        } catch (Exception e) {
+            throw new ApiException(502, "SUBSCRIPTION_FETCH_FAILED", "拉取远端订阅失败，请确认地址可公开访问且内容合法。");
+        }
+    }
+
+    private String doFetchSubscription(URI startUri) throws Exception {
+        long deadlineNanos = System.nanoTime() + SUBSCRIPTION_TIMEOUT.toNanos();
+        URI current = startUri; // 已在入口完成防 SSRF 校验
+        for (int hop = 0; hop <= MAX_SUBSCRIPTION_REDIRECTS; hop++) {
+            long remainMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+            if (remainMs <= 0) {
+                throw new HttpTimeoutException("远端订阅拉取超时");
+            }
+            HttpRequest req = HttpRequest.newBuilder(current)
+                    .timeout(Duration.ofMillis(remainMs))
+                    .header("User-Agent", SUBSCRIPTION_UA)
+                    .header("Accept", "application/json, text/plain, */*")
+                    .GET()
+                    .build();
+            HttpResponse<byte[]> resp = subscriptionHttp.send(
+                    req, BoundedBodyHandler.ofMaxBytes(MAX_SUBSCRIPTION_BYTES, "2 MiB"));
+            int status = resp.statusCode();
+            if (status >= 300 && status < 400) {
+                String loc = resp.headers().firstValue("Location").orElse("");
+                if (loc.isBlank() || hop == MAX_SUBSCRIPTION_REDIRECTS) {
+                    throw new IOException("远端订阅重定向过多或缺少 Location");
+                }
+                URI next;
+                try {
+                    next = current.resolve(loc.trim());
+                } catch (IllegalArgumentException e) {
+                    throw new ApiException(400, "SUBSCRIPTION_INVALID_REDIRECT", "远端订阅返回了非法重定向地址。");
+                }
+                current = uriValidator.parseAndValidate(next.toString(), "redirectLocation");
+                continue;
+            }
+            if (status >= 400 && status < 500 && status != 429) {
+                // 上游 4xx 错链不触发全局订阅断路器
+                throw new ApiException(400, "SUBSCRIPTION_UPSTREAM_CLIENT_ERROR",
+                        "远端订阅地址返回 HTTP " + status + "，请确认订阅链接可公开访问。");
+            }
+            if (status < 200 || status >= 300) {
+                throw new IOException("远端订阅返回 HTTP " + status);
+            }
+            return new String(resp.body(), StandardCharsets.UTF_8);
+        }
+        throw new IOException("远端订阅重定向超出上限");
+    }
+
+    private static String normalizeImportMode(String rawMode) {
+        String mode = (rawMode == null || rawMode.isBlank()) ? "merge" : rawMode.trim().toLowerCase(Locale.ROOT);
         if (!"merge".equals(mode) && !"replace".equals(mode)) {
             throw new ApiException(400, "INVALID_MODE", "导入模式仅支持 merge 或 replace。");
         }
-        JsonNode configRoot = body.has("config") && body.get("config").isObject() ? body.get("config") : body;
+        return mode;
+    }
+
+    private ValidatedBatch validateMoonTvSites(JsonNode configRoot, String mode) {
         JsonNode apiSite = configRoot.get("api_site");
         if (apiSite == null || !apiSite.isObject()) {
             throw new ApiException(400, "MISSING_API_SITE", "缺少标准 MoonTV api_site 对象字段。");
@@ -271,15 +513,18 @@ public class CinemaSourceService {
             throw new ApiException(400, "IMPORT_ALL_REJECTED",
                     "replace 模式下全部条目均未通过校验，已中止替换以保护现有片源。");
         }
+        return new ValidatedBatch(List.copyOf(valid), List.copyOf(rejected));
+    }
 
-        MoonTvImportResult result = tx.execute(status -> {
+    private MoonTvImportResult applyValidatedBatch(ValidatedBatch batch, String mode) {
+        return tx.execute(status -> {
             int imported = 0;
             int updated = 0;
             int skipped = 0;
             Set<String> keepKeys = new LinkedHashSet<>();
 
             try {
-                for (ValidatedSite site : valid) {
+                for (ValidatedSite site : batch.valid()) {
                     keepKeys.add(site.sourceKey());
                     var existingOpt = repository.findBySourceKey(site.sourceKey());
                     if (existingOpt.isEmpty()) {
@@ -289,11 +534,7 @@ public class CinemaSourceService {
                     } else {
                         CinemaSource existing = existingOpt.get();
                         boolean apiChanged = !existing.apiUrl().equals(site.apiUrl());
-                        boolean unchanged = !apiChanged
-                                && existing.name().equals(site.name())
-                                && existing.detailUrl().equals(site.detailUrl())
-                                && existing.isAdult() == site.isAdult();
-                        if (unchanged) {
+                        if (isUnchanged(existing, site)) {
                             skipped++;
                         } else {
                             repository.update(existing.id(), existing.sourceKey(), site.name(), site.apiUrl(),
@@ -303,14 +544,25 @@ public class CinemaSourceService {
                     }
                 }
                 int deleted = "replace".equals(mode) ? repository.deleteBySourceKeysNotIn(keepKeys) : 0;
-                return new MoonTvImportResult(mode, imported, updated, skipped, deleted, List.copyOf(rejected));
+                return new MoonTvImportResult(mode, imported, updated, skipped, deleted, batch.rejected());
             } catch (DataIntegrityViolationException e) {
                 throw new ApiException(409, "SOURCE_CONFLICT", "导入片源时发生约束冲突，请检查配置内容。");
             }
         });
+    }
 
-        cache.invalidateAllMacCms();
-        return result;
+    private static boolean isUnchanged(CinemaSource existing, ValidatedSite site) {
+        return existing.apiUrl().equals(site.apiUrl())
+                && existing.name().equals(site.name())
+                && existing.detailUrl().equals(site.detailUrl())
+                && existing.isAdult() == site.isAdult();
+    }
+
+    private static String stripBom(String text) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        return text.charAt(0) == '\uFEFF' ? text.substring(1) : text;
     }
 
     public MoonTvExport exportMoonTv() {

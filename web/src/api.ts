@@ -250,6 +250,56 @@ export interface MoonTvExport {
   api_site: Record<string, { api: string; name: string; detail: string; is_adult: boolean }>
 }
 
+export interface CinemaSubscriptionPreviewSite {
+  key: string
+  name: string
+  api: string
+  detail: string
+  isAdult: boolean
+  action: 'ADD' | 'UPDATE' | 'SKIP' | string
+}
+
+export interface CinemaSubscriptionImportResult {
+  mode: string
+  dryRun: boolean
+  format: 'json' | 'base58' | string
+  imported: number
+  updated: number
+  skipped: number
+  deleted: number
+  preview: CinemaSubscriptionPreviewSite[]
+  rejected: Array<{ key: string; reason: string }>
+}
+
+export interface CinemaProgressSnapshot {
+  sourceKey: string
+  vodId: string
+  title: string
+  coverUrl: string | null
+  lineIndex: number
+  lineName: string | null
+  ordinal: number
+  episodeLabel: string | null
+  positionMs: number
+  durationMs: number | null
+  version: number
+  updatedAt: string | null
+}
+
+export interface CinemaProgressSaveInput {
+  sourceKey: string
+  vodId: string
+  title: string
+  coverUrl?: string | null
+  lineIndex: number
+  lineName?: string | null
+  ordinal: number
+  episodeLabel?: string | null
+  positionMs: number
+  durationMs?: number | null
+  expectedVersion: number
+}
+
 export const cinemaApi = {
   capabilities: () => api.get<CinemaCapabilities>('/api/v1/cinema/capabilities'),
   sources: () => api.get<{ items: CinemaSourcePublic[] }>('/api/v1/cinema/sources'),
@@ -322,8 +372,58 @@ export const cinemaApi = {
   adminImportMoonTv: (mode: 'merge' | 'replace', config: unknown) =>
     api.post<MoonTvImportResult>('/api/v1/admin/cinema/sources/import-moontv', { mode, config }),
   adminExportMoonTv: () => api.get<MoonTvExport>('/api/v1/admin/cinema/sources/export-moontv'),
+  adminImportSubscription: (input: {
+    url?: string
+    rawText?: string
+    mode: 'merge' | 'replace'
+    dryRun: boolean
+  }) => api.post<CinemaSubscriptionImportResult>('/api/v1/admin/cinema/sources/import-subscription', input),
   adminCheckSource: (id: string) =>
     api.post<AdminCinemaSource>(`/api/v1/admin/cinema/sources/${encodeURIComponent(id)}/check`),
   adminCheckAllSources: () =>
     api.post<{ items: AdminCinemaSource[] }>('/api/v1/admin/cinema/sources/check-all'),
+
+  hlsPlaylistUrl: (sourceKey: string, vodId: string, line: number, ep: number, adFilter = true) => {
+    const p = new URLSearchParams({
+      sourceKey,
+      vodId,
+      line: String(line),
+      ep: String(ep),
+      adFilter: adFilter ? 'true' : 'false',
+    })
+    return `/api/v1/cinema/hls/playlist?${p.toString()}`
+  },
+  getProgressItem: async (sourceKey: string, vodId: string): Promise<CinemaProgressSnapshot | null> => {
+    const p = new URLSearchParams({ sourceKey, vodId })
+    const res = await api.get<CinemaProgressSnapshot | undefined>(`/api/v1/me/cinema-progress/item?${p.toString()}`)
+    return res ?? null
+  },
+  saveProgress: (input: CinemaProgressSaveInput) =>
+    api.put<CinemaProgressSnapshot>('/api/v1/me/cinema-progress', input),
+  deleteProgressItem: (sourceKey: string, vodId: string) => {
+    const p = new URLSearchParams({ sourceKey, vodId })
+    return api.delete<void>(`/api/v1/me/cinema-progress/item?${p.toString()}`)
+  },
+  addFavorite: (sourceKey: string, vodId: string, title?: string, coverUrl?: string | null) => {
+    const p = new URLSearchParams({ sourceKey, vodId })
+    if (title) p.set('title', title)
+    if (coverUrl) p.set('coverUrl', coverUrl)
+    return api.put<void>(`/api/v1/me/favorites/cinema?${p.toString()}`)
+  },
+  removeFavorite: (sourceKey: string, vodId: string) => {
+    const p = new URLSearchParams({ sourceKey, vodId })
+    return api.delete<void>(`/api/v1/me/favorites/cinema?${p.toString()}`)
+  },
+  setFavoriteStatus: (
+    sourceKey: string,
+    vodId: string,
+    status: 'WATCHING' | 'COMPLETED',
+    title?: string,
+    coverUrl?: string | null,
+  ) => {
+    const p = new URLSearchParams({ sourceKey, vodId, status })
+    if (title) p.set('title', title)
+    if (coverUrl) p.set('coverUrl', coverUrl)
+    return api.put<{ status: string }>(`/api/v1/me/favorites/cinema/status?${p.toString()}`)
+  },
 }

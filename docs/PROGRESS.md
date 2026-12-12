@@ -59,11 +59,11 @@
 | **P0：Web 站内追更通知中心** | 桌面液态玻璃铃铛浮层、移动端角标、个人空间通知中心（全部/仅未读、自动补拉、失权 404 清理）与跨标签页账号切换会话隔离 | ✅ 2026-12-04 · [expose-catchup-notifications-in-web.md](validation/expose-catchup-notifications-in-web.md) |
 | **P1-1：可观测看板与告警升级** | 5 组有界直方图分桶、`ExternalHttpClients` 活跃指标、`JobMetrics` 异步快照防连接池耗尽阻塞抓取、12 面板 Grafana 自动配置与 6 条低噪 Prometheus 告警 | ✅ 2026-12-06 · [upgrade-observability-dashboard-for-wave4.md](validation/upgrade-observability-dashboard-for-wave4.md) |
 | **影视专区 Phase 1（电影 / 剧集）** | 三通道互补发现（MacCMS 片源最新 + 豆瓣热榜 + 可选 TMDB 片库）、白名单海报代理、兼容 MoonTV `config.json` 批量导入/导出与测活（V43）、多源并发搜索与复用播放器（`/cinema`、`/cinema/play`） | ✅ 2026-12-06 · [add-cinema-section-phase1.md](validation/add-cinema-section-phase1.md) |
+| **影视专区 Phase 2（去广告代理 / 云端收藏与历史 / 远端订阅）** | 清单代理识别并剔除 `.m3u8` 广告切片，云端保存收藏与观看进度并在 `/me` 展示历史和续播入口，管理员可预检并导入远端订阅（支持 Base58） | ✅ 2026-12-06 · [add-cinema-section-phase2.md](validation/add-cinema-section-phase2.md) |
 
 ---
 
 ## 五、后续规划（计划中，尚未实施）
 
-- **影视专区 Phase 2**：`.m3u8` 广告切片清洗代理、服务端影视收藏与个人空间历史整合、可选 Base58 远端片源订阅拉取。
 - **浏览器漫画源运行态边界收口**：为 Playwright 浏览器漫画源补齐独立熔断/并发限制与 API 节点开关隔离，收口第三方站点登录态传递差异（见 [distributed-evolution.md](distributed-evolution.md) 第 11.2 节）。
 - **远期跨机与高可用演进**：两机/三机真实跨机部署、PostgreSQL/Redis/RabbitMQ 高可用、外部页图迁入共享 S3 与前端 SSE 推送（按需推进）。

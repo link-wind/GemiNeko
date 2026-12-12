@@ -1,17 +1,20 @@
 import {
-  AlertTriangle, ArrowDownUp, ExternalLink, Film,
-  RefreshCw, Server, Sparkles,
+  AlertTriangle, ArrowDownUp, Bookmark, CheckCircle2, ExternalLink, Film,
+  RefreshCw, Server, ShieldCheck, Sparkles,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
+  api,
   ApiError,
   cinemaApi,
   type CinemaPlayEpisode,
   type CinemaPlayLine,
+  type CinemaProgressSnapshot,
   type CinemaSearchHit,
   type CinemaVodDetail,
 } from '../api'
+import { useAuth } from '../auth'
 import CoverImage from '../components/CoverImage'
 import Player from '../components/Player'
 import { useToast } from '../components/Toast'
@@ -20,8 +23,10 @@ import Switch from '../components/ui/Switch'
 import { pageTitle } from '../lib/brand'
 
 const PROGRESS_STORAGE_KEY = 'ms-cinema-progress:v1'
+const AD_FILTER_STORAGE_KEY = 'ms-cinema-adfilter'
 const MAX_PROGRESS_ENTRIES = 100
 const EP_CHUNK_SIZE = 50
+const SERVER_SYNC_INTERVAL_MS = 8000
 
 interface LocalProgressEntry {
   key: string
@@ -69,8 +74,10 @@ function saveLocalProgress(entry: LocalProgressEntry): void {
   }
 }
 
-/** 影视多源聚合播放页：复用全站 <Player />，支持 StrictMode 安全多源聚合、无感换源与本地续播。 */
+/** 影视多源聚合播放页：复用全站 <Player />，支持去广告清单代理、登录态云端收藏/进度同步与无感换源。 */
 export default function CinemaPlay() {
+  const { me, loading: authLoading } = useAuth()
+  const meId = me?.id ?? null
   const { showToast } = useToast()
   const [params, setParams] = useSearchParams()
 
@@ -90,6 +97,16 @@ export default function CinemaPlay() {
   const [playNonce, setPlayNonce] = useState(0)
   const [fatalError, setFatalError] = useState(false)
 
+  // HLS 去广告清单代理开关（默认开启；代理失败时自动回退一次直连）
+  const [adFilter, setAdFilter] = useState(() => {
+    try { return localStorage.getItem(AD_FILTER_STORAGE_KEY) !== 'off' } catch { return true }
+  })
+  const [proxyFallbackDirect, setProxyFallbackDirect] = useState(false)
+
+  // 云端收藏状态（仅登录态加载）
+  const [favStatus, setFavStatus] = useState<'none' | 'WATCHING' | 'COMPLETED'>('none')
+  const [favBusy, setFavBusy] = useState(false)
+
   const [widescreen, setWidescreen] = useState(false)
   const [lightsOff, setLightsOff] = useState(false)
   const [reverseOrder, setReverseOrder] = useState(false)
@@ -104,12 +121,27 @@ export default function CinemaPlay() {
   const [siblingsError, setSiblingsError] = useState('')
   const [siblingsTick, setSiblingsTick] = useState(0)
 
-  // 切源保留的集序与播放位置；实时播放进度与当前激活集标识
+  // 切源保留的集序与播放位置；实时播放进度、服务端版本号与当前激活集标识
   const pendingSwitchRef = useRef<{ ordinal: number; resumeMs: number } | null>(null)
   const currentPosMsRef = useRef(0)
+  const currentDurMsRef = useRef<number | null>(null)
   const activePlayKeyRef = useRef('')
   const detailSeqRef = useRef(0)
   const siblingSeqRef = useRef(0)
+  const serverVersionRef = useRef(0)
+  const serverProgressKeyRef = useRef('')
+  const lastServerSyncAtRef = useRef(0)
+  const syncInFlightRef = useRef(false)
+  const pendingSyncRef = useRef<{
+    itemKey: string
+    payload: Omit<import('../api').CinemaProgressSaveInput, 'expectedVersion'>
+  } | null>(null)
+  const appliedUrlEpRef = useRef('')
+  const latestUnmountSnapRef = useRef<{
+    detail: CinemaVodDetail
+    lineIndex: number
+    ep: CinemaPlayEpisode
+  } | null>(null)
 
   // 同步文档标题兜底（缺参/加载态）
   useEffect(() => {
@@ -120,8 +152,33 @@ export default function CinemaPlay() {
     }
   }, [sourceKey, vodId, detail, queryTitle])
 
-  // 拉取当前片源详情：切源时立刻清空旧 detail，杜绝加载遮罩下误播旧源声音
+  // 登录态加载当前影视的收藏状态（访客零 /api/v1/me/** 请求）
   useEffect(() => {
+    if (authLoading || !meId || !sourceKey || !vodId) {
+      if (!authLoading) setFavStatus('none')
+      return
+    }
+    let cancelled = false
+    api.get<Array<{
+      type: string
+      cinemaSourceKey?: string | null
+      cinemaVodId?: string | null
+      status?: 'WATCHING' | 'COMPLETED'
+    }>>('/api/v1/me/favorites?type=cinema')
+      .then(list => {
+        if (cancelled) return
+        const hit = list.find(f => f.cinemaSourceKey === sourceKey && f.cinemaVodId === vodId)
+        setFavStatus(hit ? (hit.status === 'COMPLETED' ? 'COMPLETED' : 'WATCHING') : 'none')
+      })
+      .catch(() => {
+        if (!cancelled) setFavStatus('none')
+      })
+    return () => { cancelled = true }
+  }, [authLoading, meId, sourceKey, vodId])
+
+  // 拉取当前片源详情：等待鉴权初始化稳定，避免登录态刷新时双拉取闪断；切源时立刻清空旧 detail
+  useEffect(() => {
+    if (authLoading) return
     const seq = ++detailSeqRef.current
     if (!sourceKey || !vodId) {
       setDetail(null)
@@ -133,16 +190,43 @@ export default function CinemaPlay() {
     setLoading(true)
     setError('')
     setFatalError(false)
+    setProxyFallbackDirect(false)
+    serverVersionRef.current = 0
+    serverProgressKeyRef.current = `${sourceKey}:${vodId}`
+    pendingSyncRef.current = null
+    appliedUrlEpRef.current = urlEpParam
+    lastServerSyncAtRef.current = 0
+    currentDurMsRef.current = null
 
-    cinemaApi.detail(sourceKey, vodId)
-      .then(d => {
+    const progressPromise: Promise<CinemaProgressSnapshot | null> = meId
+      ? cinemaApi.getProgressItem(sourceKey, vodId).catch(() => null)
+      : Promise.resolve(null)
+
+    Promise.all([cinemaApi.detail(sourceKey, vodId), progressPromise])
+      .then(([d, serverSnap]) => {
         if (seq !== detailSeqRef.current) return
         setDetail(d)
         document.title = pageTitle(d.title || queryTitle || '影视播放')
 
+        if (serverSnap) {
+          serverVersionRef.current = serverSnap.version
+        }
+
         const pending = pendingSwitchRef.current
         pendingSwitchRef.current = null
-        const saved = loadLocalProgress(sourceKey, vodId)
+        const localSaved = loadLocalProgress(sourceKey, vodId)
+        const serverTs = serverSnap?.updatedAt ? Date.parse(serverSnap.updatedAt) : 0
+        const preferServer = serverSnap != null
+          && (!localSaved || (Number.isFinite(serverTs) && serverTs >= (localSaved.updatedAt ?? 0)))
+
+        const saved = preferServer && serverSnap
+          ? {
+            lineIndex: serverSnap.lineIndex,
+            ordinal: serverSnap.ordinal,
+            positionMs: serverSnap.positionMs,
+          }
+          : localSaved
+
         const urlEp = Number.parseInt(urlEpParam, 10)
         const savedLineValid = saved != null
           && Number.isInteger(saved.lineIndex)
@@ -189,23 +273,25 @@ export default function CinemaPlay() {
     return () => {
       detailSeqRef.current++
     }
-  }, [sourceKey, vodId, reloadTick])
+  }, [authLoading, sourceKey, vodId, reloadTick, meId])
 
-  // 同源下 URL ?ep= 变化时同步切集
+  // 仅在 URL ?ep= 实际发生外部变化时同步切集，绝不因 epIndex 变化反向弹回旧集
   useEffect(() => {
-    if (!detail || !urlEpParam) return
+    if (!detail || !urlEpParam || urlEpParam === appliedUrlEpRef.current) return
+    appliedUrlEpRef.current = urlEpParam
     const targetOrd = Number.parseInt(urlEpParam, 10)
     if (!Number.isFinite(targetOrd) || targetOrd <= 0) return
     const eps = (detail.playLines[lineIndex] ?? detail.playLines[0])?.episodes ?? []
     const byOrd = eps.findIndex(e => e.ordinal === targetOrd)
-    if (byOrd >= 0 && byOrd !== epIndex) {
+    if (byOrd >= 0) {
       setEpIndex(byOrd)
       setResumeMs(0)
       currentPosMsRef.current = 0
       setFatalError(false)
+      setProxyFallbackDirect(false)
       setChunkIndex(Math.floor(byOrd / EP_CHUNK_SIZE))
     }
-  }, [urlEpParam, detail, lineIndex, epIndex])
+  }, [urlEpParam, detail, lineIndex])
 
   // 并行搜索同名兄弟片源：基于递增序列号，完全兼容 React StrictMode 双挂载并支持失败重试
   const effectiveSearchTitle = (detail?.title || queryTitle).trim()
@@ -238,25 +324,107 @@ export default function CinemaPlay() {
     }
   }, [effectiveSearchTitle, siblingsTick])
 
-  const currentLine: CinemaPlayLine | null = detail?.playLines[lineIndex] ?? detail?.playLines[0] ?? null
+  const effectiveLineIdx = detail && lineIndex >= 0 && lineIndex < detail.playLines.length ? lineIndex : 0
+  const currentLine: CinemaPlayLine | null = detail?.playLines[effectiveLineIdx] ?? null
   const episodes: CinemaPlayEpisode[] = currentLine?.episodes ?? []
-  const currentEpisode: CinemaPlayEpisode | null = episodes[epIndex] ?? episodes[0] ?? null
+  const effectiveEpIdx = epIndex >= 0 && epIndex < episodes.length ? epIndex : 0
+  const currentEpisode: CinemaPlayEpisode | null = episodes[effectiveEpIdx] ?? null
 
   const activePlayKey = detail && currentEpisode
-    ? `${detail.sourceKey}:${detail.vodId}:${lineIndex}:${currentEpisode.ordinal}`
+    ? `${detail.sourceKey}:${detail.vodId}:${effectiveLineIdx}:${currentEpisode.ordinal}`
     : ''
   activePlayKeyRef.current = activePlayKey
+  latestUnmountSnapRef.current = detail && currentEpisode
+    ? { detail, lineIndex: effectiveLineIdx, ep: currentEpisode }
+    : null
 
   const playableDirect = !loading && !error && currentEpisode != null
     && (currentEpisode.kind === 'hls' || currentEpisode.kind === 'mp4')
-  const playerSrc = playableDirect && !fatalError ? currentEpisode.url : null
+  const useHlsProxy = playableDirect && currentEpisode.kind === 'hls' && adFilter && !proxyFallbackDirect
+  const playerSrc = playableDirect && !fatalError
+    ? (useHlsProxy && detail
+      ? cinemaApi.hlsPlaylistUrl(detail.sourceKey, detail.vodId, effectiveLineIdx, effectiveEpIdx, true)
+      : currentEpisode.url)
+    : null
   const playerKind = playableDirect && !fatalError ? (currentEpisode.kind as 'hls' | 'mp4') : null
+
+  const flushServerSyncQueue = useCallback(() => {
+    if (!meId || syncInFlightRef.current) return
+    const queued = pendingSyncRef.current
+    if (!queued) return
+    pendingSyncRef.current = null
+    if (serverProgressKeyRef.current !== queued.itemKey) return
+
+    syncInFlightRef.current = true
+    lastServerSyncAtRef.current = Date.now()
+    void cinemaApi.saveProgress({
+      ...queued.payload,
+      expectedVersion: serverVersionRef.current,
+    })
+      .then(snap => {
+        if (serverProgressKeyRef.current === queued.itemKey) {
+          serverVersionRef.current = snap.version
+        }
+      })
+      .catch(err => {
+        if (err instanceof ApiError && err.status === 409) {
+          const current = err.details?.current as Partial<CinemaProgressSnapshot> | undefined
+          if (current && typeof current.version === 'number' && serverProgressKeyRef.current === queued.itemKey) {
+            serverVersionRef.current = current.version
+          }
+        }
+      })
+      .finally(() => {
+        syncInFlightRef.current = false
+        if (pendingSyncRef.current) {
+          flushServerSyncQueue()
+        }
+      })
+  }, [meId])
+
+  const syncServerProgress = useCallback((
+    targetDetail: CinemaVodDetail,
+    targetLineIdx: number,
+    targetLineName: string | null,
+    targetEp: CinemaPlayEpisode,
+    posMs: number,
+    durMs: number | null,
+    force: boolean,
+  ) => {
+    if (!meId) return
+    const itemKey = `${targetDetail.sourceKey}:${targetDetail.vodId}`
+    if (serverProgressKeyRef.current !== itemKey) return
+    const now = Date.now()
+    if (!force && now - lastServerSyncAtRef.current < SERVER_SYNC_INTERVAL_MS) {
+      return
+    }
+    const safePos = Math.max(0, Math.floor(posMs))
+    const safeDur = durMs != null && Number.isFinite(durMs) && durMs > 0 ? Math.floor(durMs) : null
+    pendingSyncRef.current = {
+      itemKey,
+      payload: {
+        sourceKey: targetDetail.sourceKey,
+        vodId: targetDetail.vodId,
+        title: targetDetail.title,
+        coverUrl: targetDetail.cover || null,
+        lineIndex: targetLineIdx,
+        lineName: targetLineName,
+        ordinal: targetEp.ordinal,
+        episodeLabel: targetEp.title,
+        positionMs: safePos,
+        durationMs: safeDur,
+      },
+    }
+    flushServerSyncQueue()
+  }, [meId, flushServerSyncQueue])
 
   const persistProgressFor = useCallback((
     targetDetail: CinemaVodDetail,
     targetLineIdx: number,
     targetEp: CinemaPlayEpisode,
     posMs: number,
+    durMs: number | null = currentDurMsRef.current,
+    forceServer = false,
   ) => {
     saveLocalProgress({
       key: `${targetDetail.sourceKey}:${targetDetail.vodId}`,
@@ -268,7 +436,19 @@ export default function CinemaPlay() {
       positionMs: Math.max(0, Math.floor(posMs)),
       updatedAt: Date.now(),
     })
-  }, [])
+    const lineName = targetDetail.playLines[targetLineIdx]?.name ?? null
+    syncServerProgress(targetDetail, targetLineIdx, lineName, targetEp, posMs, durMs, forceServer)
+  }, [syncServerProgress])
+
+  // 页面卸载离开时强制落盘当前进度，避免 8s 节流丢失最后一段进度
+  useEffect(() => {
+    return () => {
+      const snap = latestUnmountSnapRef.current
+      if (snap && currentPosMsRef.current > 0) {
+        persistProgressFor(snap.detail, snap.lineIndex, snap.ep, currentPosMsRef.current, currentDurMsRef.current, true)
+      }
+    }
+  }, [persistProgressFor])
 
   // 实时跟踪秒级播放位置（供任意时刻切源 / 暂停 / 刷新精确续播）
   const handleTimeTick = useCallback((sec: number) => {
@@ -283,12 +463,14 @@ export default function CinemaPlay() {
     const snapLine = lineIndex
     const snapEp = currentEpisode
     const snapKey = activePlayKey
-    return (positionMs: number) => {
+    return (positionMs: number, durationMs: number) => {
       if (!snapDetail || !snapEp || !Number.isFinite(positionMs)) return
+      const validDur = Number.isFinite(durationMs) && durationMs > 0 ? Math.floor(durationMs) : null
       if (activePlayKeyRef.current === snapKey) {
         currentPosMsRef.current = Math.max(0, Math.floor(positionMs))
+        if (validDur != null) currentDurMsRef.current = validDur
       }
-      persistProgressFor(snapDetail, snapLine, snapEp, positionMs)
+      persistProgressFor(snapDetail, snapLine, snapEp, positionMs, validDur, false)
     }
   }, [detail, lineIndex, currentEpisode, activePlayKey, persistProgressFor])
 
@@ -297,35 +479,105 @@ export default function CinemaPlay() {
     try { localStorage.setItem('ms-autoplay', next ? 'on' : 'off') } catch { /* ignore */ }
   }
 
+  function toggleAdFilter(next: boolean) {
+    setAdFilter(next)
+    setProxyFallbackDirect(false)
+    setFatalError(false)
+    setResumeMs(currentPosMsRef.current)
+    setPlayNonce(n => n + 1)
+    try { localStorage.setItem(AD_FILTER_STORAGE_KEY, next ? 'on' : 'off') } catch { /* ignore */ }
+    showToast(next ? '已开启 HLS 去广告清单代理' : '已切换为片源原始直连', 'info')
+  }
+
+  async function toggleFavorite() {
+    if (!detail) return
+    if (!me) {
+      showToast('登录后即可收藏影视并跨设备同步观看进度。', 'info')
+      return
+    }
+    if (favBusy) return
+    setFavBusy(true)
+    try {
+      if (favStatus === 'none') {
+        await cinemaApi.addFavorite(detail.sourceKey, detail.vodId, detail.title, detail.cover)
+        setFavStatus('WATCHING')
+        showToast(`已收藏「${detail.title}」`, 'success')
+      } else {
+        await cinemaApi.removeFavorite(detail.sourceKey, detail.vodId)
+        setFavStatus('none')
+        showToast(`已取消收藏「${detail.title}」`, 'info')
+      }
+    } catch (e) {
+      showToast(e instanceof ApiError ? e.message : '操作收藏失败', 'error')
+    } finally {
+      setFavBusy(false)
+    }
+  }
+
+  async function toggleCompleted() {
+    if (!detail) return
+    if (!me) {
+      showToast('登录后即可标记「已看完」并归档至个人空间。', 'info')
+      return
+    }
+    if (favBusy) return
+    const nextStatus: 'WATCHING' | 'COMPLETED' = favStatus === 'COMPLETED' ? 'WATCHING' : 'COMPLETED'
+    setFavBusy(true)
+    try {
+      await cinemaApi.setFavoriteStatus(detail.sourceKey, detail.vodId, nextStatus, detail.title, detail.cover)
+      setFavStatus(nextStatus)
+      showToast(nextStatus === 'COMPLETED' ? `已标记「${detail.title}」为已看完` : `已改回在看「${detail.title}」`, 'success')
+    } catch (e) {
+      showToast(e instanceof ApiError ? e.message : '更新状态失败', 'error')
+    } finally {
+      setFavBusy(false)
+    }
+  }
+
   const selectEpisode = useCallback((nextIdx: number) => {
     if (nextIdx < 0 || nextIdx >= episodes.length) return
     if (detail && currentEpisode) {
-      persistProgressFor(detail, lineIndex, currentEpisode, currentPosMsRef.current)
+      persistProgressFor(detail, effectiveLineIdx, currentEpisode, currentPosMsRef.current, currentDurMsRef.current, true)
     }
+    const nextEp = episodes[nextIdx]
     setEpIndex(nextIdx)
     setResumeMs(0)
     currentPosMsRef.current = 0
+    currentDurMsRef.current = null
     setFatalError(false)
+    setProxyFallbackDirect(false)
     setChunkIndex(Math.floor(nextIdx / EP_CHUNK_SIZE))
-  }, [episodes.length, detail, currentEpisode, lineIndex, persistProgressFor])
+    if (urlEpParam && nextEp) {
+      const nextOrdStr = String(nextEp.ordinal)
+      appliedUrlEpRef.current = nextOrdStr
+      const next = new URLSearchParams(params)
+      next.set('ep', nextOrdStr)
+      setParams(next, { replace: true })
+    }
+  }, [episodes, detail, currentEpisode, effectiveLineIdx, persistProgressFor, urlEpParam, params, setParams])
 
   const selectLine = useCallback((nextLineIdx: number) => {
     if (!detail || nextLineIdx < 0 || nextLineIdx >= detail.playLines.length) return
     const targetEps = detail.playLines[nextLineIdx].episodes
     const curOrdinal = currentEpisode?.ordinal ?? 1
     const aligned = targetEps.findIndex(e => e.ordinal === curOrdinal)
-    const nextIdx = aligned >= 0 ? aligned : Math.min(epIndex, Math.max(0, targetEps.length - 1))
+    const nextIdx = aligned >= 0 ? aligned : Math.min(effectiveEpIdx, Math.max(0, targetEps.length - 1))
+    const nextEp = targetEps[nextIdx] ?? currentEpisode
+    if (nextEp) {
+      persistProgressFor(detail, nextLineIdx, nextEp, currentPosMsRef.current, currentDurMsRef.current, true)
+    }
     setLineIndex(nextLineIdx)
     setEpIndex(nextIdx)
     setResumeMs(currentPosMsRef.current)
     setFatalError(false)
+    setProxyFallbackDirect(false)
     setChunkIndex(Math.floor(nextIdx / EP_CHUNK_SIZE))
-  }, [detail, currentEpisode, epIndex])
+  }, [detail, currentEpisode, effectiveEpIdx, persistProgressFor])
 
   const switchSource = useCallback((hit: CinemaSearchHit) => {
     if (hit.sourceKey === sourceKey && hit.vodId === vodId) return
     if (detail && currentEpisode) {
-      persistProgressFor(detail, lineIndex, currentEpisode, currentPosMsRef.current)
+      persistProgressFor(detail, lineIndex, currentEpisode, currentPosMsRef.current, currentDurMsRef.current, true)
     }
     pendingSwitchRef.current = {
       ordinal: currentEpisode?.ordinal ?? 1,
@@ -352,9 +604,16 @@ export default function CinemaPlay() {
   }, [siblings, sourceKey, vodId])
 
   const handleFatal = useCallback(() => {
+    if (useHlsProxy) {
+      setProxyFallbackDirect(true)
+      setResumeMs(currentPosMsRef.current)
+      setPlayNonce(n => n + 1)
+      showToast('去广告清单代理加载失败，已自动回退直连播放…', 'info')
+      return
+    }
     setFatalError(true)
     showToast('当前片源视频流加载失败，可一键切换其他线路或片源。', 'error')
-  }, [showToast])
+  }, [useHlsProxy, showToast])
 
   const handleEnded = useCallback(() => {
     if (autoNext && epIndex + 1 < episodes.length) {
@@ -507,7 +766,7 @@ export default function CinemaPlay() {
       <div className={'cinema-play-layout' + (widescreen ? ' is-wide' : '')}>
         <div className="cinema-play-main">
           <Player
-            key={`${sourceKey}:${vodId}:${lineIndex}:${epIndex}:${playNonce}`}
+            key={`${sourceKey}:${vodId}:${lineIndex}:${epIndex}:${useHlsProxy ? 'proxy' : 'direct'}:${playNonce}`}
             src={playerSrc}
             kind={playerKind}
             resumeMs={resumeMs}
@@ -531,17 +790,45 @@ export default function CinemaPlay() {
                 <CoverImage src={detail.cover} alt={detail.title} />
               </div>
               <div className="cinema-meta-body">
-                <h1>
-                  {detail.title}
-                  {currentEpisode && (
-                    <span className="muted" style={{ fontSize: 14, fontWeight: 500, marginLeft: 10 }}>
-                      {currentEpisode.title}
-                    </span>
-                  )}
-                </h1>
+                <div className="row-between" style={{ gap: 10, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+                  <h1>
+                    {detail.title}
+                    {currentEpisode && (
+                      <span className="muted" style={{ fontSize: 14, fontWeight: 500, marginLeft: 10 }}>
+                        {currentEpisode.title}
+                      </span>
+                    )}
+                  </h1>
+                  <div className="row-inline" style={{ gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className={'btn mini ' + (favStatus !== 'none' ? 'primary' : 'ghost')}
+                      disabled={favBusy}
+                      onClick={() => void toggleFavorite()}
+                    >
+                      <Bookmark size={13} />
+                      <span>{favStatus !== 'none' ? '已收藏' : '收藏影视'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={'btn mini ' + (favStatus === 'COMPLETED' ? 'primary' : 'ghost')}
+                      disabled={favBusy}
+                      onClick={() => void toggleCompleted()}
+                    >
+                      <CheckCircle2 size={13} />
+                      <span>{favStatus === 'COMPLETED' ? '已看完' : '标为已看完'}</span>
+                    </button>
+                  </div>
+                </div>
                 <div className="cinema-meta-tags">
                   <span className="cinema-status-pill ok">{detail.sourceName}</span>
                   {currentLine && <span className="cinema-status-pill unknown">{currentLine.name}</span>}
+                  {useHlsProxy && (
+                    <span className="cinema-status-pill ok" title="仅清洗 .m3u8 广告段，媒体分片直连 CDN">
+                      <ShieldCheck size={12} style={{ verticalAlign: -2, marginRight: 3 }} />
+                      去广告代理
+                    </span>
+                  )}
                   {detail.year && <span className="cinema-status-pill unknown">{detail.year}</span>}
                   {detail.area && <span className="cinema-status-pill unknown">{detail.area}</span>}
                   {detail.typeName && <span className="cinema-status-pill unknown">{detail.typeName}</span>}
@@ -564,7 +851,13 @@ export default function CinemaPlay() {
             <section className="cinema-panel">
               <div className="cinema-panel-head">
                 <h2>选集（{episodes.length}）</h2>
-                <div className="row-inline" style={{ gap: 8 }}>
+                <div className="row-inline" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  {currentEpisode?.kind === 'hls' && (
+                    <label className="row-inline muted" style={{ gap: 5, fontSize: 12 }} title="过滤 .m3u8 插播广告切片">
+                      <span>去广告</span>
+                      <Switch checked={adFilter && !proxyFallbackDirect} onChange={toggleAdFilter} ariaLabel="开启 HLS 去广告清单代理" />
+                    </label>
+                  )}
                   <label className="row-inline muted" style={{ gap: 6, fontSize: 12 }}>
                     <span>连播</span>
                     <Switch checked={autoNext} onChange={toggleAutoNext} ariaLabel="播完自动下一集" />

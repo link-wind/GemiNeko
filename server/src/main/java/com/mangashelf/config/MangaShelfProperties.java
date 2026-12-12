@@ -37,17 +37,33 @@ public record MangaShelfProperties(
         this(demoOwnerId, platformId, adminPassword, storage, jobs, processing, embedding, bangumi, redis, null);
     }
 
-    /** 影视专区 Phase 1 配置：豆瓣/TMDB 可选代理与密钥、MacCMS 并发与超时预算。 */
+    /** 影视专区配置：豆瓣/TMDB 可选代理与密钥、MacCMS 并发与超时预算、HLS 子清单签名密钥。 */
     public record Cinema(
             String doubanProxy,
             String tmdbApiKey,
             String tmdbProxy,
             int sourceTimeoutMs,
             int searchTimeoutMs,
-            int maxConcurrency) {
+            int maxConcurrency,
+            String hlsTokenSecret) {
+
+        @ConstructorBinding
+        public Cinema {
+        }
+
+        /** 兼容既有 6 参构造器。 */
+        public Cinema(
+                String doubanProxy,
+                String tmdbApiKey,
+                String tmdbProxy,
+                int sourceTimeoutMs,
+                int searchTimeoutMs,
+                int maxConcurrency) {
+            this(doubanProxy, tmdbApiKey, tmdbProxy, sourceTimeoutMs, searchTimeoutMs, maxConcurrency, "");
+        }
 
         public static Cinema defaults() {
-            return new Cinema("", "", "", 4000, 6000, 8);
+            return new Cinema("", "", "", 4000, 6000, 8, "");
         }
 
         public int effectiveSourceTimeoutMs() {
