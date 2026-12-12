@@ -1,7 +1,7 @@
 import {
   ArrowLeft, ArrowRight, ArrowUpDown, ChevronDown, ChevronUp, Keyboard,
   Lightbulb, MessageSquare, Radio, RectangleHorizontal, RefreshCw,
-  Send, Share2, SlidersHorizontal, Star,
+  Send, Share2, ShieldCheck, SlidersHorizontal, Star,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
@@ -14,6 +14,7 @@ import Player, {
 } from './Player'
 import { useToast } from './Toast'
 import Switch from './ui/Switch'
+import type { HlsAdCleanStats } from '../lib/hlsAdFilter'
 import {
   cleanStudioName,
   formatEpisodeTitle,
@@ -102,6 +103,7 @@ interface EpisodePlayerShellProps {
 
 const CHUNK_SIZE = 20
 const AUTOPLAY_KEY = 'ms-autoplay'
+const ANIME_AD_FILTER_KEY = 'ms-anime-adfilter'
 const WEEKDAYS = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日']
 const DM_COLORS = ['#ffffff', '#00aeec', '#ff9500', '#ff5c8a', '#7c5cff', '#00c48c']
 
@@ -137,6 +139,12 @@ export default function EpisodePlayerShell({
 
   const [reverse, setReverse] = useState(false)
   const [autoPlay, setAutoPlay] = useState<boolean>(() => localStorage.getItem(AUTOPLAY_KEY) !== 'off')
+  const [adFilter, setAdFilter] = useState<boolean>(() => {
+    try { return localStorage.getItem(ANIME_AD_FILTER_KEY) !== 'off' } catch { return true }
+  })
+  const [adFallbackDirect, setAdFallbackDirect] = useState(false)
+  const [adCleanStats, setAdCleanStats] = useState<HlsAdCleanStats | null>(null)
+  const [adResumeOverrideMs, setAdResumeOverrideMs] = useState<number | null>(null)
   const [chunkIdx, setChunkIdx] = useState(0)
   const [widescreen, setWidescreen] = useState(false)
   const [lightsOff, setLightsOff] = useState(false)
@@ -149,6 +157,51 @@ export default function EpisodePlayerShell({
   const curTimeSecRef = useRef(0)
   const activeEpBtnRef = useRef<HTMLButtonElement>(null)
   const dmPopRef = useRef<HTMLDivElement>(null)
+
+  // 切集或解析出新播放地址时重置客户端去广告临时兜底与统计
+  useEffect(() => {
+    setAdFallbackDirect(false)
+    setAdCleanStats(null)
+    setAdResumeOverrideMs(null)
+  }, [current.id, status?.playUrl])
+
+  const isHls = status?.playKind === 'hls'
+  const hlsAdActive = isHls && Boolean(status?.playUrl) && adFilter && !adFallbackDirect
+  const effectiveResumeMs = adResumeOverrideMs ?? resumeMs
+
+  const handleAdCleaned = useCallback((stats: HlsAdCleanStats) => {
+    setAdCleanStats(stats)
+  }, [])
+
+  const handlePlayerFatal = useCallback(() => {
+    if (hlsAdActive) {
+      setAdFallbackDirect(true)
+      setAdCleanStats(null)
+      if (curTimeSecRef.current > 0) {
+        setAdResumeOverrideMs(Math.floor(curTimeSecRef.current * 1000))
+      }
+      showToast('客户端去广告加载异常，已自动回退原流播放…', 'info')
+      return
+    }
+    onResolve()
+  }, [hlsAdActive, onResolve, showToast])
+
+  function toggleAdFilter(nextVal: boolean) {
+    setAdFilter(nextVal)
+    setAdFallbackDirect(false)
+    setAdCleanStats(null)
+    if (curTimeSecRef.current > 0) {
+      setAdResumeOverrideMs(Math.floor(curTimeSecRef.current * 1000))
+    }
+    try { localStorage.setItem(ANIME_AD_FILTER_KEY, nextVal ? 'on' : 'off') } catch { /* ignore */ }
+    showToast(nextVal ? '已开启 HLS 客户端去广告' : '已关闭去广告，切换原流播放', 'info')
+  }
+
+  function handleRefreshLine() {
+    setAdFallbackDirect(false)
+    setAdCleanStats(null)
+    onResolve()
+  }
 
   const index = episodes.findIndex(e => e.id === current.id)
   const prev = index > 0 ? episodes[index - 1] : null
@@ -287,6 +340,23 @@ export default function EpisodePlayerShell({
             {overview?.categoryName && <span>{overview.categoryName}</span>}
             {overview?.airDate && <span className="tabular-nums">{overview.airDate.slice(0, 7)}</span>}
             <span>当前：{activeLineLabel}</span>
+            {hlsAdActive && (
+              <span
+                className="cinema-head-proxy"
+                title={
+                  adCleanStats && adCleanStats.removedSegments > 0
+                    ? `浏览器端已清洗 ${adCleanStats.removedSegments} 个广告分片（约 ${adCleanStats.removedDurationSec} 秒）`
+                    : '浏览器端就地清洗 .m3u8 广告切片，视频流直连播放'
+                }
+              >
+                <ShieldCheck size={13} />
+                <span>
+                  {adCleanStats && adCleanStats.removedSegments > 0
+                    ? `已跳过 ${adCleanStats.removedDurationSec}s 广告`
+                    : '客户端去广告'}
+                </span>
+              </span>
+            )}
             <Link to={backLinkTo} className="watch-head-detail-link">{backLinkLabel} →</Link>
           </div>
           {scheduleText && (
@@ -307,10 +377,11 @@ export default function EpisodePlayerShell({
             <Player
               src={status?.playUrl ?? null}
               kind={(status?.playKind as 'hls' | 'mp4' | null) ?? null}
-              resumeMs={resumeMs}
+              resumeMs={effectiveResumeMs}
               poster={overview?.coverUrl}
               widescreen={widescreen}
               lightsOff={lightsOff}
+              hlsAdFilter={isHls ? { enabled: hlsAdActive, onCleaned: handleAdCleaned } : undefined}
               onToggleWidescreen={() => setWidescreen(v => !v)}
               onToggleLightsOff={() => setLightsOff(v => !v)}
               onPrev={prev ? () => onSelectEpisode(prev.id) : null}
@@ -318,7 +389,7 @@ export default function EpisodePlayerShell({
               onTimeTick={sec => { curTimeSecRef.current = sec }}
               onProgress={onProgress}
               onEnded={() => autoPlay && next && onSelectEpisode(next.id)}
-              onFatal={onResolve}
+              onFatal={handlePlayerFatal}
               danmaku={danmaku ? {
                 items: danmaku.items,
                 settings: danmaku.settings,
@@ -380,11 +451,22 @@ export default function EpisodePlayerShell({
                   <button
                     type="button"
                     className="watch-dock-btn"
-                    onClick={onResolve}
+                    onClick={handleRefreshLine}
                     title="重新解析当前播放线路"
                   >
                     <RefreshCw size={13} /><span>刷新线路</span>
                   </button>
+
+                  {isHls && (
+                    <label className="cinema-dock-switch" title="浏览器端就地清洗 .m3u8 插播广告切片">
+                      <Switch
+                        checked={adFilter && !adFallbackDirect}
+                        onChange={toggleAdFilter}
+                        label="去广告"
+                        ariaLabel="开启 HLS 客户端去广告"
+                      />
+                    </label>
+                  )}
 
                   {danmaku && (
                     <div className="watch-dm-ctrl" ref={dmPopRef}>

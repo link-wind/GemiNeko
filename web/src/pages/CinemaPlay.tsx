@@ -24,6 +24,9 @@ import Switch from '../components/ui/Switch'
 import { pageTitle } from '../lib/brand'
 import { detailUrlFromSource, useCinemaSearchStream } from '../lib/cinema'
 import { latestProgress, saveLocalProgress } from '../lib/cinemaProgress'
+import type { HlsAdCleanStats } from '../lib/hlsAdFilter'
+
+type HlsAdStage = 'client' | 'proxy' | 'direct'
 
 const AD_FILTER_STORAGE_KEY = 'ms-cinema-adfilter'
 const EP_CHUNK_SIZE = 20
@@ -62,11 +65,12 @@ export default function CinemaPlay() {
   const [playNonce, setPlayNonce] = useState(0)
   const [fatalError, setFatalError] = useState(false)
 
-  // HLS 去广告清单代理开关（默认开启；代理失败时自动回退一次直连）
+  // HLS 去广告开关（默认开启；优先浏览器端 pLoader 就地清洗 → 失败自动回退站内代理 → 再失败回退原始直连）
   const [adFilter, setAdFilter] = useState(() => {
     try { return localStorage.getItem(AD_FILTER_STORAGE_KEY) !== 'off' } catch { return true }
   })
-  const [proxyFallbackDirect, setProxyFallbackDirect] = useState(false)
+  const [hlsAdStage, setHlsAdStage] = useState<HlsAdStage>('client')
+  const [adCleanStats, setAdCleanStats] = useState<HlsAdCleanStats | null>(null)
 
   // 云端收藏状态（仅登录态加载）
   const [favStatus, setFavStatus] = useState<'none' | 'WATCHING' | 'COMPLETED'>('none')
@@ -154,7 +158,8 @@ export default function CinemaPlay() {
     setLoading(true)
     setError('')
     setFatalError(false)
-    setProxyFallbackDirect(false)
+    setHlsAdStage('client')
+    setAdCleanStats(null)
     serverVersionRef.current = 0
     serverProgressKeyRef.current = `${sourceKey}:${vodId}`
     pendingSyncRef.current = null
@@ -244,7 +249,8 @@ export default function CinemaPlay() {
     currentPosMsRef.current = 0
     currentDurMsRef.current = null
     setFatalError(false)
-    setProxyFallbackDirect(false)
+    setHlsAdStage('client')
+    setAdCleanStats(null)
     setChunkIndex(Math.floor(Math.max(0, idx) / EP_CHUNK_SIZE))
   }, [sourceKey, vodId, urlEpParam, requestedLine, detail, lineIndex, epIndex])
 
@@ -275,13 +281,20 @@ export default function CinemaPlay() {
 
   const playableDirect = !loading && !error && currentEpisode != null
     && (currentEpisode.kind === 'hls' || currentEpisode.kind === 'mp4')
-  const useHlsProxy = playableDirect && currentEpisode.kind === 'hls' && adFilter && !proxyFallbackDirect
+  const isHlsPlayable = playableDirect && currentEpisode.kind === 'hls'
+  const hlsMode: HlsAdStage = isHlsPlayable && adFilter ? hlsAdStage : 'direct'
+  const useClientAdFilter = isHlsPlayable && hlsMode === 'client'
+  const useHlsProxy = isHlsPlayable && hlsMode === 'proxy'
   const playerSrc = playableDirect && !fatalError
     ? (useHlsProxy && detail
       ? cinemaApi.hlsPlaylistUrl(detail.sourceKey, detail.vodId, effectiveLineIdx, effectiveEpIdx, true)
       : currentEpisode.url)
     : null
   const playerKind = playableDirect && !fatalError ? (currentEpisode.kind as 'hls' | 'mp4') : null
+
+  const handleAdCleaned = useCallback((stats: HlsAdCleanStats) => {
+    setAdCleanStats(stats)
+  }, [])
 
   const flushServerSyncQueue = useCallback(() => {
     if (!meId || syncInFlightRef.current) return
@@ -419,12 +432,13 @@ export default function CinemaPlay() {
 
   function toggleAdFilter(next: boolean) {
     setAdFilter(next)
-    setProxyFallbackDirect(false)
+    setHlsAdStage('client')
+    setAdCleanStats(null)
     setFatalError(false)
     setResumeMs(currentPosMsRef.current)
     setPlayNonce(n => n + 1)
     try { localStorage.setItem(AD_FILTER_STORAGE_KEY, next ? 'on' : 'off') } catch { /* ignore */ }
-    showToast(next ? '已开启 HLS 去广告清单代理' : '已切换为片源原始直连', 'info')
+    showToast(next ? '已开启 HLS 客户端去广告' : '已关闭去广告，切换片源原始直连', 'info')
   }
 
   async function toggleFavorite() {
@@ -483,7 +497,8 @@ export default function CinemaPlay() {
     currentPosMsRef.current = 0
     currentDurMsRef.current = null
     setFatalError(false)
-    setProxyFallbackDirect(false)
+    setHlsAdStage('client')
+    setAdCleanStats(null)
     setChunkIndex(Math.floor(nextIdx / EP_CHUNK_SIZE))
     if (urlEpParam && nextEp) {
       const nextOrdStr = String(nextEp.ordinal)
@@ -508,7 +523,8 @@ export default function CinemaPlay() {
     setEpIndex(nextIdx)
     setResumeMs(currentPosMsRef.current)
     setFatalError(false)
-    setProxyFallbackDirect(false)
+    setHlsAdStage('client')
+    setAdCleanStats(null)
     setChunkIndex(Math.floor(nextIdx / EP_CHUNK_SIZE))
     if (urlLineParam || urlEpParam) {
       const next = new URLSearchParams(params)
@@ -552,16 +568,25 @@ export default function CinemaPlay() {
   }, [siblings, sourceKey, vodId])
 
   const handleFatal = useCallback(() => {
-    if (useHlsProxy) {
-      setProxyFallbackDirect(true)
+    if (useClientAdFilter) {
+      setHlsAdStage('proxy')
+      setAdCleanStats(null)
       setResumeMs(currentPosMsRef.current)
       setPlayNonce(n => n + 1)
-      showToast('去广告清单代理加载失败，已自动回退直连播放…', 'info')
+      showToast('浏览器直连受限，已自动切换站内去广告代理…', 'info')
+      return
+    }
+    if (useHlsProxy) {
+      setHlsAdStage('direct')
+      setAdCleanStats(null)
+      setResumeMs(currentPosMsRef.current)
+      setPlayNonce(n => n + 1)
+      showToast('去广告代理加载失败，已自动回退原始直连…', 'info')
       return
     }
     setFatalError(true)
     showToast('当前片源视频流加载失败，可一键切换其他线路或片源。', 'error')
-  }, [useHlsProxy, showToast])
+  }, [useClientAdFilter, useHlsProxy, showToast])
 
   const handleEnded = useCallback(() => {
     if (autoNext && epIndex + 1 < episodes.length) {
@@ -694,6 +719,8 @@ export default function CinemaPlay() {
               className="btn ghost mini"
               onClick={() => {
                 setFatalError(false)
+                setHlsAdStage('client')
+                setAdCleanStats(null)
                 setPlayNonce(n => n + 1)
               }}
             >
@@ -774,6 +801,23 @@ export default function CinemaPlay() {
             {currentLine && <span>线路：{currentLine.name}</span>}
             {detail?.year && <span className="tabular-nums">{detail.year}</span>}
             {detail?.area && <span>{detail.area}</span>}
+            {useClientAdFilter && (
+              <span
+                className="cinema-head-proxy"
+                title={
+                  adCleanStats && adCleanStats.removedSegments > 0
+                    ? `浏览器端已清洗 ${adCleanStats.removedSegments} 个广告分片（约 ${adCleanStats.removedDurationSec} 秒），视频流直连播放`
+                    : '浏览器端就地清洗 .m3u8 广告切片，视频流直连播放'
+                }
+              >
+                <ShieldCheck size={13} />
+                <span>
+                  {adCleanStats && adCleanStats.removedSegments > 0
+                    ? `已跳过 ${adCleanStats.removedDurationSec}s 广告`
+                    : '客户端去广告'}
+                </span>
+              </span>
+            )}
             {useHlsProxy && (
               <span className="cinema-head-proxy" title="仅清洗 .m3u8 广告段，媒体分片直连 CDN">
                 <ShieldCheck size={13} />
@@ -791,7 +835,7 @@ export default function CinemaPlay() {
         <div className="watch-main-v2">
           <div className="watch-stage-wrap">
             <Player
-              key={`${sourceKey}:${vodId}:${lineIndex}:${epIndex}:${useHlsProxy ? 'proxy' : 'direct'}:${playNonce}`}
+              key={`${sourceKey}:${vodId}:${lineIndex}:${epIndex}:${hlsMode}:${playNonce}`}
               src={playerSrc}
               kind={playerKind}
               resumeMs={resumeMs}
@@ -799,6 +843,7 @@ export default function CinemaPlay() {
               overlay={playerOverlay}
               widescreen={widescreen}
               lightsOff={lightsOff}
+              hlsAdFilter={isHlsPlayable ? { enabled: useClientAdFilter, onCleaned: handleAdCleaned } : undefined}
               onToggleWidescreen={() => setWidescreen(v => !v)}
               onToggleLightsOff={() => setLightsOff(v => !v)}
               onPrev={hasPrev ? () => selectEpisode(effectiveEpIdx - 1) : null}
@@ -836,7 +881,8 @@ export default function CinemaPlay() {
                     className="watch-dock-btn"
                     onClick={() => {
                       setFatalError(false)
-                      setProxyFallbackDirect(false)
+                      setHlsAdStage('client')
+                      setAdCleanStats(null)
                       setResumeMs(currentPosMsRef.current)
                       setPlayNonce(n => n + 1)
                     }}
@@ -845,12 +891,12 @@ export default function CinemaPlay() {
                     <RefreshCw size={13} /><span>刷新线路</span>
                   </button>
                   {currentEpisode?.kind === 'hls' && (
-                    <label className="cinema-dock-switch" title="过滤 .m3u8 插播广告切片">
+                    <label className="cinema-dock-switch" title="浏览器端优先清洗 .m3u8 插播广告，受限时自动切换代理兜底">
                       <Switch
-                        checked={adFilter && !proxyFallbackDirect}
+                        checked={adFilter && hlsMode !== 'direct'}
                         onChange={toggleAdFilter}
                         label="去广告"
-                        ariaLabel="开启 HLS 去广告清单代理"
+                        ariaLabel="开启 HLS 去广告"
                       />
                     </label>
                   )}

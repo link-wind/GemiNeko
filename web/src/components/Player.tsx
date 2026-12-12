@@ -5,6 +5,10 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
+  createAdFilterPlaylistLoader,
+  type HlsAdCleanStats,
+} from '../lib/hlsAdFilter'
+import {
   loadSrMode,
   saveSrMode,
   startSuperResolution,
@@ -118,6 +122,10 @@ interface PlayerProps {
   onProgress?: (positionMs: number, durationMs: number) => void
   onEnded?: () => void
   onFatal?: () => void
+  hlsAdFilter?: {
+    enabled: boolean
+    onCleaned?: (stats: HlsAdCleanStats) => void
+  }
   danmaku?: {
     items: DanmakuItem[]
     settings: DanmakuSettings
@@ -136,7 +144,7 @@ export default function Player({
   src, kind, resumeMs = 0, poster, subtitleUrl, overlay,
   widescreen = false, lightsOff = false,
   onToggleWidescreen, onToggleLightsOff, onPrev, onNext,
-  onTimeTick, onProgress, onEnded, onFatal, danmaku,
+  onTimeTick, onProgress, onEnded, onFatal, hlsAdFilter, danmaku,
 }: PlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const srCanvasRef = useRef<HTMLCanvasElement>(null)
@@ -155,9 +163,12 @@ export default function Player({
   const onEndedRef = useRef(onEnded)
   const onProgressRef = useRef(onProgress)
   const onTimeTickRef = useRef(onTimeTick)
+  const onHlsAdCleanedRef = useRef(hlsAdFilter?.onCleaned)
   onEndedRef.current = onEnded
   onProgressRef.current = onProgress
   onTimeTickRef.current = onTimeTick
+  onHlsAdCleanedRef.current = hlsAdFilter?.onCleaned
+  const hlsAdEnabled = Boolean(hlsAdFilter?.enabled)
 
   const [playing, setPlaying] = useState(false)
   const [hasFrame, setHasFrame] = useState(false)
@@ -242,7 +253,12 @@ export default function Player({
         if (cancelled) return
         if (HlsCtor.isSupported()) {
           v.removeAttribute('crossorigin')
-          hls = new HlsCtor({ enableWorker: true })
+          const pLoader = hlsAdEnabled
+            ? createAdFilterPlaylistLoader(HlsCtor.DefaultConfig.loader, stats => {
+                if (!cancelled) onHlsAdCleanedRef.current?.(stats)
+              })
+            : undefined
+          hls = new HlsCtor({ enableWorker: true, ...(pLoader ? { pLoader } : {}) })
           hlsRef.current = hls
           hls.loadSource(src)
           hls.attachMedia(v)
@@ -279,7 +295,7 @@ export default function Player({
       v.load()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [src, kind, onFatal])
+  }, [src, kind, onFatal, hlsAdEnabled])
 
   // 续播
   useEffect(() => {

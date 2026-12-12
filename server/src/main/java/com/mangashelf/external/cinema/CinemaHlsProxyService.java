@@ -62,7 +62,7 @@ public class CinemaHlsProxyService {
                                  MangaShelfProperties props,
                                  ObjectProvider<ProviderResilienceGuard> resilienceProvider) {
         this(aggregation, sourceRepo, uriValidator, tokenSigner, httpClients,
-                Duration.ofMillis(Math.min(Math.max(props.effectiveCinema().effectiveSourceTimeoutMs(), 2000), 6000)),
+                Duration.ofMillis(Math.min(Math.max(props.effectiveCinema().effectiveSourceTimeoutMs(), 6000), 8000)),
                 resilienceProvider == null ? null : resilienceProvider.getIfAvailable());
     }
 
