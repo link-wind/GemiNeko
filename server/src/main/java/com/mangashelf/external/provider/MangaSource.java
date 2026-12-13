@@ -40,7 +40,12 @@ public interface MangaSource {
                        int pages, boolean external) {}
 
     record Detail(SearchItem item, String description, String status, String year,
-                  List<String> tags, List<ChapterItem> chapters) {}
+                  List<String> tags, List<ChapterItem> chapters, Long descriptionBangumiSubjectId) {
+        public Detail(SearchItem item, String description, String status, String year,
+                      List<String> tags, List<ChapterItem> chapters) {
+            this(item, description, status, year, tags, chapters, null);
+        }
+    }
 
     record PageSize(int width, int height) {}
 

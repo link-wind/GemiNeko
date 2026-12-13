@@ -165,7 +165,7 @@ public class ExternalCatalogService {
 
         int currentPage = Math.max(page == null ? 1 : page, 1);
         if (!hasQuery && !useLegacyCursor && currentPage == 1) {
-            String pageKey = HotspotCacheKeys.CATALOG + "page:" + effectiveSort + ":" + effectiveLimit + ":" + sourceId + ":"
+            String pageKey = HotspotCacheKeys.CATALOG + "page:public-work:" + effectiveSort + ":" + effectiveLimit + ":" + sourceId + ":"
                     + categoryId + ":" + region + ":" + status + ":" + genre + ":" + season + ":" + year;
             return hotspotCache.getOrLoad("catalog_page", pageKey, Duration.ofSeconds(30), () -> {
                 List<ExternalCatalogItem> items = rewriteCovers(catalogItems.page(sourceId, categoryId, null, status,
@@ -268,11 +268,18 @@ public class ExternalCatalogService {
                 }
             }
         }
-        // Bangumi 元数据（若已桥接，含制作公司、精确放送时刻与媒体制式）
+        // Bangumi 元数据（若已桥接），简介可回退到目录来源。
         record B(String orig, String cn, Double rating, String summary, Integer weekday,
                  java.time.LocalDate airDate, String airTime, String studio, String mediaType, List<String> tags) {}
         List<B> rows = jdbc.query(
-                "SELECT name, name_cn, rating, summary, air_weekday, air_date, air_time, studio, media_type, tags FROM bangumi_subjects WHERE subject_id = ?",
+                """
+                SELECT b.name, b.name_cn, b.rating,
+                       COALESCE(NULLIF(btrim(b.summary), ''), NULLIF(e.source_summary, '')) AS summary,
+                       b.air_weekday, b.air_date, b.air_time, b.studio, b.media_type, b.tags
+                  FROM external_catalog_items e
+                  LEFT JOIN bangumi_subjects b ON b.subject_id = e.bangumi_subject_id
+                 WHERE e.id = ?
+                """,
                 (rs, i) -> {
                     var r = rs.getBigDecimal("rating");
                     var d = rs.getDate("air_date");
@@ -286,7 +293,7 @@ public class ExternalCatalogService {
                             rs.getString("studio"),
                             rs.getString("media_type"),
                             tagList);
-                }, item.bangumiSubjectId() == null ? -1L : item.bangumiSubjectId());
+                }, itemId);
         B b = rows.isEmpty() ? null : rows.get(0);
         List<LineInfo> lines = new ArrayList<>();
         try {

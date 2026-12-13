@@ -192,14 +192,20 @@ public class CatalogRankingService implements CatalogScoreRecomputer {
      */
     @Override
     public int recomputeMangaScores() {
-        // 1) 同 title_key 跨源共享最高置信度地区
+        // 1) 同标题的地区证据一致时，跨源共享最高置信度地区。
         jdbc.update("""
-                WITH best_reg AS (
+                WITH agreed_titles AS (
+                    SELECT title_key
+                      FROM manga_catalog_items
+                     WHERE title_key <> '' AND region <> 'UNKNOWN' AND region_confidence >= ?
+                     GROUP BY title_key
+                    HAVING COUNT(DISTINCT region) = 1
+                ), best_reg AS (
                     SELECT DISTINCT ON (title_key)
                            title_key, region, region_rank, region_confidence
                       FROM manga_catalog_items
-                     WHERE title_key <> ''
-                       AND region <> 'UNKNOWN'
+                      JOIN agreed_titles USING (title_key)
+                     WHERE region <> 'UNKNOWN'
                      ORDER BY title_key, region_confidence DESC, region_rank ASC, synced_at DESC
                 )
                 UPDATE manga_catalog_items m
@@ -209,7 +215,7 @@ public class CatalogRankingService implements CatalogScoreRecomputer {
                   FROM best_reg br
                  WHERE m.title_key = br.title_key
                    AND br.region_confidence > m.region_confidence
-                """);
+                """, CatalogRanking.CONF_SOURCE_FIELD);
 
         // 2) 同 title_key 跨源共享真实评分、评分数与最高源站热度
         jdbc.update("""
@@ -464,13 +470,14 @@ public class CatalogRankingService implements CatalogScoreRecomputer {
                                MAX(popularity_score) AS max_pop,
                                MIN(region_rank) AS min_rr,
                                MAX(COALESCE(episode_count, 0)) AS max_ep,
+                               COUNT(DISTINCT region) FILTER (WHERE region <> 'UNKNOWN' AND region_confidence >= ?) AS known_regions,
                                BOOL_OR(enriched_at IS NOT NULL) AS any_enriched
                           FROM manga_catalog_items
                          GROUP BY 1
                     )
                     SELECT gk, tk, sample_name, best_region, max_conf
                       FROM grouped
-                     WHERE NOT any_enriched
+                     WHERE NOT any_enriched AND known_regions <= 1
                      ORDER BY src_cnt DESC, max_pop DESC, min_rr ASC, max_ep DESC
                      LIMIT ?
                     """, (rs, i) -> new Candidate(
@@ -478,7 +485,7 @@ public class CatalogRankingService implements CatalogScoreRecomputer {
                     rs.getString("tk"),
                     rs.getString("sample_name"),
                     rs.getString("best_region"),
-                    rs.getInt("max_conf")), safeLimit);
+                    rs.getInt("max_conf")), CatalogRanking.CONF_SOURCE_FIELD, safeLimit);
 
             boolean bgmCircuitOpen = false;
             boolean aniCircuitOpen = false;

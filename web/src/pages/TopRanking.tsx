@@ -106,7 +106,11 @@ export default function TopRanking() {
         </div>
       )}
 
-      {!loading && data && (
+      {!loading && data && data.items.length === 0 && (
+        <p className="muted">该地区暂无有评分的作品。</p>
+      )}
+
+      {!loading && data && data.items.length > 0 && (
         <ol className="seo-rank-list">
           {data.items.map(item => {
             const medal = item.rank === 1 ? 'is-gold' : item.rank === 2 ? 'is-silver' : item.rank === 3 ? 'is-bronze' : ''

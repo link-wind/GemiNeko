@@ -47,16 +47,16 @@ public class ExternalCatalogRepository {
         CatalogRanking.RegionInfo reg = CatalogRanking.fromVodArea(null, categoryId, name, tags);
         return upsert(sourceId, vodId, name, coverUrl, remarks, categoryId, categoryName,
                 playFrom, playGroups, episodeCount, resourceUpdatedAt, tags, releaseYear,
-                reg.region(), reg.confidence(), null, 0);
+                reg.region(), reg.confidence(), null, 0, "");
     }
 
-    /** 单条 upsert（含题材标签、上映年份、地区置信度、源站评分与点击热度）。 */
+    /** 单条 upsert（含题材标签、地区、热度等源站元数据及简介）。 */
     public UpsertedItem upsert(UUID sourceId, long vodId, String name, String coverUrl, String remarks,
                                int categoryId, String categoryName, String playFrom, String playGroups,
                                int episodeCount, Instant resourceUpdatedAt,
                                List<String> tags, Integer releaseYear,
                                String region, int regionConfidence,
-                               Double sourceScore, int sourceHits) {
+                               Double sourceScore, int sourceHits, String sourceSummary) {
         List<String> cleanTags = TagNormalizer.normalize(tags);
         String normRegion = CatalogRanking.normalizeRegionValue(region);
         int regionRank = CatalogRanking.regionRank(normRegion);
@@ -66,8 +66,8 @@ public class ExternalCatalogRepository {
                 INSERT INTO external_catalog_items
                     (id, source_id, vod_id, name, cover_url, remarks, category_id, category_name,
                      play_from, play_groups, episode_count, resource_updated_at, tags, release_year,
-                     region, region_rank, region_confidence, source_score, source_hits)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     region, region_rank, region_confidence, source_score, source_hits, source_summary)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (source_id, vod_id) DO UPDATE SET
                     name = EXCLUDED.name, cover_url = EXCLUDED.cover_url, remarks = EXCLUDED.remarks,
                     category_id = EXCLUDED.category_id, category_name = EXCLUDED.category_name,
@@ -85,6 +85,7 @@ public class ExternalCatalogRepository {
                     region_confidence = GREATEST(external_catalog_items.region_confidence, EXCLUDED.region_confidence),
                     source_score = COALESCE(EXCLUDED.source_score, external_catalog_items.source_score),
                     source_hits = GREATEST(external_catalog_items.source_hits, EXCLUDED.source_hits),
+                    source_summary = COALESCE(NULLIF(EXCLUDED.source_summary, ''), external_catalog_items.source_summary),
                     synced_at = now()
                 RETURNING NEW.id AS id, NEW.work_id AS work_id,
                     OLD.episode_count AS prev_episode_count,
@@ -109,17 +110,25 @@ public class ExternalCatalogRepository {
                 UUID.randomUUID(), sourceId, vodId, name, coverUrl, remarks, categoryId,
                 categoryName, playFrom, playGroups, episodeCount, JdbcTime.t(resourceUpdatedAt),
                 cleanTags.toArray(new String[0]), releaseYear,
-                normRegion, regionRank, safeConf, sourceScore, Math.max(0, sourceHits));
+                normRegion, regionRank, safeConf, sourceScore, Math.max(0, sourceHits), sourceSummary);
+    }
+
+    /** 公开目录链接只指向访客可打开的作品。表达式参数是固定的 SQL 列名。 */
+    public static String publicWorkId(String workIdColumn) {
+        return """
+                (SELECT w.id FROM works w
+                  WHERE w.id = %s AND w.visibility = 'PUBLIC' AND w.status = 'PUBLISHED')
+                """.formatted(workIdColumn).strip();
     }
 
     /** 列表页精简投影：跳过平均 ~20KB/行的 play_groups 巨型 JSONB（详情接口 findItem 仍返回完整列）。 */
     private static final String LIST_COLUMNS = """
             e.id, e.source_id, e.vod_id, e.name, e.cover_url, e.remarks, e.category_id, e.category_name,
-            e.play_from, '' AS play_groups, e.episode_count, e.work_id, e.bangumi_subject_id,
+            e.play_from, '' AS play_groups, e.episode_count, %s AS work_id, e.bangumi_subject_id,
             e.resource_updated_at, e.synced_at,
             COALESCE(e.external_rating, b.rating)::double precision AS rating,
             e.region
-            """;
+            """.formatted(publicWorkId("e.work_id"));
 
     /**
      * 目录分页：

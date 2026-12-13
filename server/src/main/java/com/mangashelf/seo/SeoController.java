@@ -5,6 +5,8 @@ import com.mangashelf.identity.AuthUser;
 import com.mangashelf.identity.CurrentUser;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.context.annotation.Profile;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -14,6 +16,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
@@ -58,15 +61,23 @@ public class SeoController {
 
     private final SeoRenderService seo;
 
-    public SeoController(SeoRenderService seo) {
+    private final String publicOrigin;
+
+    SeoController(SeoRenderService seo) {
+        this(seo, "");
+    }
+
+    @Autowired
+    public SeoController(SeoRenderService seo, @Value("${MANGASHELF_SEO_ORIGIN:}") String origin) {
         this.seo = seo;
+        this.publicOrigin = validatePublicOrigin(origin);
     }
 
     @GetMapping(value = "/robots.txt", produces = "text/plain; charset=utf-8")
     public ResponseEntity<String> robots(HttpServletRequest req) {
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.maxAge(1, TimeUnit.HOURS).cachePublic())
-                .body(seo.robotsTxt(resolveBaseUrl(req)));
+                .body(seo.robotsTxt(baseUrl(req)));
     }
 
     /** GEO 标准站点说明书（Markdown），供 ChatGPT / Perplexity / Claude / Kimi / DeepSeek 等 AI 引擎直接理解并引用。 */
@@ -74,7 +85,7 @@ public class SeoController {
     public ResponseEntity<String> llmsTxt(HttpServletRequest req) {
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.maxAge(30, TimeUnit.MINUTES).cachePublic())
-                .body(seo.llmsTxt(resolveBaseUrl(req)));
+                .body(seo.llmsTxt(baseUrl(req)));
     }
 
     /** IndexNow 密钥验证文件（配合 keyLocation 提交 Bing / Yandex / ChatGPT 搜索生态）。 */
@@ -91,7 +102,7 @@ public class SeoController {
         if (!user.isAdmin()) {
             throw new ApiException(403, "FORBIDDEN", "需要管理员权限。");
         }
-        return seo.pushIndexNow(resolveBaseUrl(req));
+        return seo.pushIndexNow(baseUrl(req));
     }
 
     @GetMapping("/api/v1/seo/stats")
@@ -112,7 +123,7 @@ public class SeoController {
     public ResponseEntity<String> sitemap(HttpServletRequest req) {
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.maxAge(15, TimeUnit.MINUTES).cachePublic())
-                .body(seo.sitemapXml(resolveBaseUrl(req)));
+                .body(seo.sitemapXml(baseUrl(req)));
     }
 
     /**
@@ -125,10 +136,18 @@ public class SeoController {
             @RequestParam(defaultValue = "/") String path,
             @RequestParam(required = false) String kind,
             @RequestParam(required = false) String source) {
-        String html = seo.renderForCrawler(resolveBaseUrl(req), path, kind, source);
+        String html = seo.renderForCrawler(baseUrl(req), path, kind, source);
+        if (html == null) {
+            return ResponseEntity.status(404)
+                    .header("X-Robots-Tag", "noindex")
+                    .header("Vary", "User-Agent")
+                    .cacheControl(CacheControl.noStore())
+                    .body("<!doctype html><html lang=zh><meta charset=utf-8><title>页面不存在</title><h1>页面不存在</h1></html>");
+        }
         return ResponseEntity.ok()
                 .contentType(new MediaType("text", "html", StandardCharsets.UTF_8))
                 .header("Vary", "User-Agent")
+                .header("CDN-Cache-Control", "no-store")
                 .header("Cache-Control", "public, max-age=0, must-revalidate")
                 .body(html);
     }
@@ -143,6 +162,21 @@ public class SeoController {
 
     static String escapeJson(String s) {
         return SeoRenderService.escapeJson(s);
+    }
+
+    private String baseUrl(HttpServletRequest req) {
+        return publicOrigin.isEmpty() ? resolveBaseUrl(req) : publicOrigin;
+    }
+
+    private static String validatePublicOrigin(String value) {
+        if (value.isBlank()) return "";
+        URI origin = URI.create(value.strip());
+        if (origin.getHost() == null || origin.getUserInfo() != null || origin.getQuery() != null
+                || origin.getFragment() != null || !List.of("", "/").contains(origin.getRawPath())
+                || !("http".equals(origin.getScheme()) || "https".equals(origin.getScheme()))) {
+            throw new IllegalArgumentException("MANGASHELF_SEO_ORIGIN 必须是 HTTP 或 HTTPS 站点源地址");
+        }
+        return origin.getScheme() + "://" + origin.getRawAuthority();
     }
 
     static String resolveBaseUrl(HttpServletRequest req) {

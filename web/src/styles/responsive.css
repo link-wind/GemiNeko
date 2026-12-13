@@ -13,10 +13,8 @@
   .hscroll .anime-poster-card { min-width: 172px; max-width: 172px; }
   .ui-rail { --rail-item-cap: 176px; }
 
-  .hero-slide,
   .manga-hero-banner,
   .manga-hero-inner { min-height: 440px; }
-  .hero-content { padding: 38px 40px; }
   .manga-hero-inner { padding: 32px 34px; gap: 26px; }
   .manga-hero-cover { width: 176px; height: 235px; }
   .manga-hero-info { max-width: min(560px, calc(100% - 480px)); }
@@ -24,25 +22,6 @@
 
 /* ── ≤1120px：平板横屏 / 桌面半屏分屏 ── */
 @media (max-width: 1120px) {
-  .hero-slide {
-    flex-direction: column;
-    align-items: stretch;
-    justify-content: flex-end;
-    min-height: 400px;
-  }
-  .hero-content {
-    padding: 32px 32px 16px;
-    max-width: none;
-  }
-  .hero-thumbs {
-    position: static;
-    max-width: none;
-    margin: 0 32px 22px;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  .hero-thumbs::-webkit-scrollbar { display: none; }
-  .hero-thumb { flex: 0 0 112px; width: 112px; height: 64px; }
 
   .manga-hero-inner {
     flex-wrap: wrap;
@@ -141,8 +120,7 @@
   .apc-caption h3 { font-size: 13.5px; }
 
   /* 首页 Hero 移动端重构 */
-  .hero-slide { min-height: 340px; border-radius: 14px; }
-  .hero-content { padding: 20px 18px 12px; }
+  .hero-slide { border-radius: 14px; }
   .hero-content h1 { font-size: clamp(22px, 6vw, 28px); }
   .hero-sub { font-size: 13px; margin-bottom: 8px; }
   .hero-meta { font-size: 12.5px; gap: 10px; margin-bottom: 8px; }
@@ -151,8 +129,6 @@
   .hero-play { padding: 9px 20px; font-size: 14px; }
   .hero-sub-btn { padding: 9px 16px; font-size: 13.5px; }
   .hero-info { width: 38px; height: 38px; }
-  .hero-thumbs { margin: 0 14px 14px; padding: 6px; gap: 8px; border-radius: 12px; }
-  .hero-thumb { flex: 0 0 92px; width: 92px; height: 54px; }
   .hero-thumb-title { font-size: 11px; }
 
   /* 漫画首页 Hero 移动端重构 */
@@ -282,8 +258,6 @@
   .mt-cover { width: 136px; height: 181px; }
   .manga-tile { min-width: 136px; }
 
-  .hero-slide { min-height: 300px; }
-  .hero-content { padding: 16px 14px 10px; }
   .hero-play { padding: 8px 16px; font-size: 13.5px; }
   .hero-sub-btn { padding: 8px 14px; font-size: 13px; }
 

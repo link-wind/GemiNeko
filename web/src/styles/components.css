@@ -134,54 +134,43 @@ button.ext-card:hover { background: var(--card); }
 
 /* ── 首页首屏 Hero Banner（液态玻璃悬浮控件 + 淡入淡出）── */
 .hero-slide {
+  --hero-base: #0b1019;
   position: relative; min-height: clamp(460px, 60vh, 620px);
-  border-radius: var(--radius-lg); overflow: hidden;
-  display: flex; align-items: flex-end;
-  background: #0e1318;
+  border-radius: var(--radius-lg); overflow: clip;
+  display: grid; grid-template: 1fr auto / minmax(0, 1fr); gap: 20px;
+  padding: clamp(28px, 4vw, 52px) clamp(24px, 4vw, 52px) 24px;
+  background: var(--hero-base);
   box-shadow: 0 16px 44px rgba(15, 23, 42, 0.16);
 }
-.hero-bg {
-  position: absolute; inset: 0; background-size: cover; background-position: center 22%;
-  filter: saturate(118%) brightness(.66);
-  animation: heroFade .55s var(--ease-spring) both;
+.hero-artwork {
+  position: absolute; inset: 0; overflow: hidden; pointer-events: none;
+  background: radial-gradient(ellipse at 82% 30%, #24344a, transparent 66%);
 }
-/* 真宽幅横幅（AniList 1900×400）：锐利全铺，不模糊拉伸 */
-.hero-bg.is-landscape {
-  background-position: center;
-  filter: saturate(112%) brightness(.76);
+.hero-landscape, .hero-poster {
+  position: absolute; inset: 0 0 0 auto;
+  width: 100%; height: 100%; display: block; object-fit: cover;
 }
-/* 竖版海报回退：柔化暗调氛围底图 + 右侧无拉伸高清立绘卡 */
-.hero-bg.is-ambient {
-  background-position: center 22%;
-  filter: blur(22px) saturate(128%) brightness(.44);
-  transform: scale(1.12);
-}
-.hero-poster-showcase {
-  position: absolute; right: 56px; top: 38px;
-  width: clamp(190px, 15.5vw, 224px); aspect-ratio: 3 / 4;
-  border-radius: 16px; overflow: hidden; z-index: 2;
-  border: 1px solid rgba(255, 255, 255, .24);
-  box-shadow: 0 22px 48px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .08) inset;
-  background: #141920;
-  transition: transform .24s var(--ease-spring), box-shadow .24s ease;
-}
-.hero-poster-showcase:hover {
-  transform: translateY(-4px) scale(1.015);
-  box-shadow: 0 28px 56px rgba(0, 0, 0, .62), 0 0 0 1px rgba(255, 255, 255, .18) inset;
-}
-.hero-poster-showcase img {
-  width: 100%; height: 100%; object-fit: cover; display: block;
-}
-@media (max-width: 1080px) {
-  .hero-poster-showcase { display: none; }
+.hero-landscape { visibility: hidden; object-position: center; }
+.hero-artwork.has-banner .hero-landscape { visibility: visible; }
+.hero-poster { width: 66%; object-position: center 28%; }
+.hero-poster.cover-fallback {
+  display: grid; place-items: center;
 }
 .hero-shade {
   position: absolute; inset: 0;
   background:
-    linear-gradient(90deg, rgba(8, 12, 18, .88) 0%, rgba(8, 12, 18, .62) 44%, rgba(8, 12, 18, .2) 74%, rgba(8, 12, 18, .4) 100%),
-    linear-gradient(0deg, rgba(8, 12, 18, .76), transparent 56%);
+    linear-gradient(90deg, rgba(11, 16, 25, .98) 0%, rgba(11, 16, 25, .84) 53%, rgba(11, 16, 25, .22) 76%, transparent 100%),
+    linear-gradient(0deg, rgba(11, 16, 25, .89), transparent 43%);
 }
-.hero-content { position: relative; z-index: 2; padding: 46px 52px; max-width: 760px; color: #fff; }
+.hero-artwork.has-poster .hero-shade {
+  background:
+    linear-gradient(90deg, var(--hero-base) 34%, rgba(11, 16, 25, .88) 43%, rgba(11, 16, 25, .3) 64%, transparent 87%),
+    linear-gradient(0deg, rgba(11, 16, 25, .88), transparent 43%);
+}
+.hero-content {
+  position: relative; z-index: 1; align-self: center;
+  width: min(54%, 660px); min-width: 0; color: #fff; overflow-wrap: anywhere;
+}
 .hero-badges { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
 .hb { font-size: 12.5px; padding: 3px 11px; border-radius: 999px; line-height: 20px; font-weight: 500; }
 .hb-tv { background: rgba(0, 174, 236, .92); color: #fff; }
@@ -234,8 +223,8 @@ button.ext-card:hover { background: var(--card); }
 
 /* Hero 右下角液态玻璃缩略图托盘 */
 .hero-thumbs {
-  position: absolute; right: 26px; bottom: 24px; display: flex; gap: 10px; z-index: 2;
-  max-width: 48%; padding: 8px; border-radius: 15px;
+  position: relative; justify-self: end; display: flex; gap: 10px; z-index: 1;
+  min-width: 0; max-width: 100%; padding: 8px; border-radius: 15px;
   background: var(--glass-dark-bg);
   backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--glass-dark-border);
@@ -248,12 +237,30 @@ button.ext-card:hover { background: var(--card); }
 }
 .hero-thumb.on { border-color: var(--accent); opacity: 1; transform: translateY(-2px); }
 .hero-thumb:hover { opacity: 1; }
-.hero-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.hero-thumb img { width: 100%; height: 100%; object-fit: cover; object-position: center 26%; display: block; }
 .hero-thumb-title {
   position: absolute; left: 0; right: 0; bottom: 0; padding: 10px 6px 3px;
   font-size: 12px; line-height: 1.25; color: #fff; text-align: left;
   background: linear-gradient(transparent, rgba(0, 0, 0, .82));
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+@media (max-width: 720px) {
+  .hero-slide {
+    min-height: 0; padding: clamp(178px, 49vw, 300px) 16px 14px;
+    gap: 16px;
+  }
+  .hero-artwork { height: clamp(278px, 78vw, 470px); }
+  .hero-poster { width: 100%; object-position: center 24%; }
+  .hero-artwork .hero-shade, .hero-artwork.has-poster .hero-shade {
+    background: linear-gradient(180deg, transparent 28%, rgba(11, 16, 25, .78) 68%, var(--hero-base) 100%);
+  }
+  .hero-content { width: 100%; }
+  .hero-content h1 { font-size: clamp(23px, 5.5vw, 32px); }
+  .hero-actions { gap: 8px; margin-top: 14px; }
+  .hero-play, .hero-sub-btn { padding: 9px 14px; }
+  .hero-info { width: 36px; height: 36px; }
+  .hero-thumbs { justify-self: stretch; gap: 6px; padding: 6px; }
+  .hero-thumb { flex: 1 1 0; min-width: 0; height: clamp(46px, 13vw, 68px); }
 }
 
 /* ── 自定义播放器（液态玻璃控制条 + 弹幕）── */

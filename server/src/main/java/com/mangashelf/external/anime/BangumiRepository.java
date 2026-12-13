@@ -120,12 +120,12 @@ public class BangumiRepository {
         String sql = """
                 SELECT DISTINCT ON (b.subject_id)
                        b.subject_id, b.name, b.name_cn, b.cover_url, b.rating, b.air_weekday,
-                       TRUE AS covered, c.id AS catalog_item_id, c.work_id, b.summary,
+                       TRUE AS covered, c.id AS catalog_item_id, %s AS work_id, b.summary,
                        c.remarks, c.episode_count, c.category_name,
                        b.air_date, b.air_time, b.studio, b.media_type, b.banner_url
                 FROM bangumi_subjects b
                 JOIN external_catalog_items c ON c.bangumi_subject_id = b.subject_id
-                """ + whereClause + "\n" + SCHEDULE_CONTENT_FILTER + """
+                """.formatted(ExternalCatalogRepository.publicWorkId("c.work_id")) + whereClause + "\n" + SCHEDULE_CONTENT_FILTER + """
                 ORDER BY b.subject_id, c.episode_count DESC NULLS LAST
                 """;
         List<BangumiService.CalendarEntry> out = jdbc.query(sql, rs -> {

@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -31,6 +32,7 @@ import java.util.UUID;
 public class MangaSourceController {
 
     private static final Logger log = LoggerFactory.getLogger(MangaSourceController.class);
+    private static final Set<String> SYNOPSIS_SOURCES = Set.of("bilibili", "tencent", "copymanga");
 
     private final MangaSourceRegistry registry;
     private final MangaSectionsService sectionsService;
@@ -109,12 +111,13 @@ public class MangaSourceController {
         MangaSource s = require(source, MangaSource.Capability.DETAIL);
         try {
             MangaSource.Detail detail = s.detail(mangaId, "all".equals(lang) ? null : lang);
-            // 详情反哺目录：用户点开漫画详情时静默补齐标签、话数与封面，失败不影响详情响应
+            // 详情按源和作品 ID 反哺目录。
             if (detail != null && detail.item() != null && detail.item().title() != null
                     && !detail.item().title().isBlank()) {
+                String itemId = detail.item().id() == null || detail.item().id().isBlank()
+                        ? mangaId : detail.item().id();
+                boolean storeSynopsis = SYNOPSIS_SOURCES.contains(s.id());
                 try {
-                    String itemId = detail.item().id() == null || detail.item().id().isBlank()
-                            ? mangaId : detail.item().id();
                     Integer chapterCount = detail.chapters() == null || detail.chapters().isEmpty()
                             ? null : detail.chapters().size();
                     catalog.upsert(UUID.randomUUID(), s.id(), itemId, detail.item().title(),
@@ -122,9 +125,21 @@ public class MangaSourceController {
                             detail.item().coverUrl() == null ? "" : detail.item().coverUrl(),
                             detail.status() == null ? "" : detail.status(),
                             detail.tags() == null ? List.of() : detail.tags(),
-                            chapterCount);
-                } catch (Exception ignore) {
-                    // 目录回写失败不影响详情页返回
+                            chapterCount, storeSynopsis ? detail.description() : null);
+                } catch (Exception e) {
+                    log.warn("漫画来源 {} 的详情回写失败（{}）", s.id(), e.getClass().getSimpleName());
+                }
+                if (storeSynopsis && (detail.description() == null || detail.description().isBlank())) {
+                    try {
+                        var synopsis = catalog.synopsis(s.id(), itemId);
+                        if (synopsis.isPresent()) {
+                            var saved = synopsis.get();
+                            return new MangaSource.Detail(detail.item(), saved.text(), detail.status(), detail.year(),
+                                    detail.tags(), detail.chapters(), saved.bangumiSubjectId());
+                        }
+                    } catch (Exception e) {
+                        log.warn("漫画来源 {} 的目录简介读取失败（{}）", s.id(), e.getClass().getSimpleName());
+                    }
                 }
             }
             return detail;

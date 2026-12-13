@@ -59,6 +59,8 @@ public class SeoRepository {
                       LEFT JOIN bangumi_subjects b ON b.subject_id = e.bangumi_subject_id
                      WHERE e.category_id IN (29, 30, 31, 32, 33)
                        AND e.region = ?
+                       AND COALESCE(e.external_rating, b.rating) BETWEEN 1 AND 10
+                       AND GREATEST(e.external_rating_count, COALESCE(b.rating_count, 0)) > 0
                      ORDER BY e.bayesian_rating DESC NULLS LAST, e.recommend_score DESC, e.id DESC
                      LIMIT ?
                     """, (rs, i) -> {
@@ -81,6 +83,9 @@ public class SeoRepository {
                            rating, rating_count, bayesian_rating, recommend_score, tags, synced_at
                       FROM manga_catalog_items
                      WHERE region = ?
+                       AND region_confidence >= 20
+                       AND rating BETWEEN 1 AND 10
+                       AND rating_count > 0
                      ORDER BY COALESCE(NULLIF(title_key, ''), source || ':' || source_item_id),
                               CASE source WHEN 'copymanga' THEN 0 WHEN 'tencent' THEN 1 WHEN 'bilibili' THEN 2 ELSE 3 END,
                               synced_at DESC
@@ -150,6 +155,8 @@ public class SeoRepository {
                   LEFT JOIN bangumi_subjects b ON b.subject_id = e.bangumi_subject_id
                  WHERE e.category_id IN (29, 30, 31, 32, 33)
                    AND e.region = ?
+                       AND COALESCE(e.external_rating, b.rating) BETWEEN 1 AND 10
+                       AND GREATEST(e.external_rating_count, COALESCE(b.rating_count, 0)) > 0
                  ORDER BY e.bayesian_rating DESC NULLS LAST, e.recommend_score DESC, e.id DESC
                  LIMIT ?
                 """, (rs, i) -> toAnimeLink(
@@ -184,6 +191,9 @@ public class SeoRepository {
                            source, source_item_id, name, region, remarks, rating, bayesian_rating, recommend_score, synced_at
                       FROM manga_catalog_items
                      WHERE region = ?
+                       AND region_confidence >= 20
+                       AND rating BETWEEN 1 AND 10
+                       AND rating_count > 0
                      ORDER BY COALESCE(NULLIF(title_key, ''), source || ':' || source_item_id),
                               CASE source WHEN 'copymanga' THEN 0 WHEN 'tencent' THEN 1 WHEN 'bilibili' THEN 2 ELSE 3 END,
                               synced_at DESC
@@ -241,7 +251,7 @@ public class SeoRepository {
                        e.bangumi_subject_id,
                        COALESCE(e.external_rating, b.rating) AS score,
                        GREATEST(e.external_rating_count, COALESCE(b.rating_count, 0)) AS votes,
-                       COALESCE(b.summary, '') AS summary,
+                       COALESCE(NULLIF(btrim(b.summary), ''), e.source_summary) AS summary,
                        e.tags
                   FROM external_catalog_items e
                   LEFT JOIN bangumi_subjects b ON b.subject_id = e.bangumi_subject_id

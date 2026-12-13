@@ -27,7 +27,23 @@ public class MangaCatalogRepository {
     private static final String GROUP_KEY_EXPR = "COALESCE(NULLIF(title_key, ''), source || ':' || source_item_id)";
     private static final String GROUP_KEY_EXPR_M = "COALESCE(NULLIF(m.title_key, ''), m.source || ':' || m.source_item_id)";
 
-    private static final String DEDUP_CTE = """
+    private static final String BEST_REGION_CTE = """
+            best_reg AS (
+                SELECT group_key,
+                       CASE WHEN region_count = 1 THEN region ELSE 'UNKNOWN' END AS region,
+                       CASE WHEN region_count = 1 THEN region_rank ELSE 5 END AS region_rank
+                  FROM (
+                      SELECT %1$s AS group_key,
+                             COUNT(DISTINCT region) FILTER (WHERE region_confidence >= %3$d AND region <> 'UNKNOWN') AS region_count,
+                             MIN(region) FILTER (WHERE region_confidence >= %3$d AND region <> 'UNKNOWN') AS region,
+                             MIN(region_rank) FILTER (WHERE region_confidence >= %3$d AND region <> 'UNKNOWN') AS region_rank
+                        FROM manga_catalog_items
+                       GROUP BY 1
+                  ) evidence
+            ),
+            """;
+
+    private static final String DEDUP_CTE = ("""
             WITH base AS (
                 SELECT DISTINCT ON (%1$s)
                        %1$s AS group_key,
@@ -45,16 +61,7 @@ public class MangaCatalogRepository {
                           COALESCE(episode_count, NULLIF(substring(remarks FROM '([0-9]+)'), '')::int, 0) DESC,
                           synced_at DESC
             ),
-            best_reg AS (
-                SELECT DISTINCT ON (%1$s)
-                       %1$s AS group_key,
-                       region, region_rank
-                  FROM manga_catalog_items
-                 ORDER BY %1$s,
-                          region_confidence DESC,
-                          region_rank ASC,
-                          synced_at DESC
-            ),
+            """ + BEST_REGION_CTE + """
             agg AS (
                 SELECT %2$s AS group_key,
                        COALESCE(array_agg(DISTINCT u.t ORDER BY u.t) FILTER (WHERE u.t IS NOT NULL AND u.t <> ''), '{}'::text[]) AS tags,
@@ -83,7 +90,7 @@ public class MangaCatalogRepository {
                   JOIN best_reg br ON br.group_key = b.group_key
                   JOIN agg a ON a.group_key = b.group_key
             )
-            """.formatted(GROUP_KEY_EXPR, GROUP_KEY_EXPR_M);
+            """).formatted(GROUP_KEY_EXPR, GROUP_KEY_EXPR_M, CatalogRanking.CONF_SOURCE_FIELD);
 
     private final JdbcTemplate jdbc;
     /** text[] → List<String> 需手动转换（DataClassRowMapper 不支持 PgArray）。 */
@@ -129,27 +136,40 @@ public class MangaCatalogRepository {
     /** upsert（基础重载）：使用源默认地区先验，不覆盖已有高置信度地区与热度。 */
     public void upsert(UUID id, String source, String sourceItemId, String name, String altTitle,
                        String coverUrl, String remarks, List<String> tags, Integer episodeCount) {
+        upsert(id, source, sourceItemId, name, altTitle, coverUrl, remarks, tags, episodeCount, null);
+    }
+
+    public void upsert(UUID id, String source, String sourceItemId, String name, String altTitle,
+                       String coverUrl, String remarks, List<String> tags, Integer episodeCount, String summary) {
         CatalogRanking.RegionInfo reg = CatalogRanking.defaultMangaRegionForSource(source);
         upsert(id, source, sourceItemId, name, altTitle, coverUrl, remarks, tags, episodeCount,
-                reg.region(), reg.confidence(), 0.0);
+                reg.region(), reg.confidence(), 0.0, summary);
     }
 
     /** upsert（含地区置信度与源站归一化人气分）：高置信度地区不被低置信度覆盖，热度取历史最大值。 */
     public void upsert(UUID id, String source, String sourceItemId, String name, String altTitle,
                        String coverUrl, String remarks, List<String> tags, Integer episodeCount,
                        String region, int regionConfidence, double popularityScore) {
+        upsert(id, source, sourceItemId, name, altTitle, coverUrl, remarks, tags, episodeCount,
+                region, regionConfidence, popularityScore, null);
+    }
+
+    private void upsert(UUID id, String source, String sourceItemId, String name, String altTitle,
+                        String coverUrl, String remarks, List<String> tags, Integer episodeCount,
+                        String region, int regionConfidence, double popularityScore, String summary) {
         List<String> cleanTags = TagNormalizer.normalize(tags);
         Integer resolvedEpisodes = resolveEpisodeCount(episodeCount, remarks);
         String titleKey = MangaMatcher.titleKey(name, source, sourceItemId);
-        String normRegion = CatalogRanking.normalizeRegionValue(region);
+        String normRegion = regionConfidence >= CatalogRanking.CONF_SOURCE_FIELD
+                ? CatalogRanking.normalizeRegionValue(region) : CatalogRanking.REGION_UNKNOWN;
         int regionRank = CatalogRanking.regionRank(normRegion);
         int safeConf = CatalogRanking.REGION_UNKNOWN.equals(normRegion) ? 0 : Math.max(0, regionConfidence);
         double safePop = Math.min(100.0, Math.max(0.0, popularityScore));
         jdbc.update("""
                 INSERT INTO manga_catalog_items
                     (id, source, source_item_id, name, alt_title, cover_url, remarks, tags, episode_count, title_key,
-                     region, region_rank, region_confidence, popularity_score)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     region, region_rank, region_confidence, popularity_score, source_summary)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (source, source_item_id) DO UPDATE SET
                     name = EXCLUDED.name,
                     alt_title = CASE WHEN EXCLUDED.alt_title <> '' THEN EXCLUDED.alt_title ELSE manga_catalog_items.alt_title END,
@@ -171,11 +191,25 @@ public class MangaCatalogRepository {
                                        THEN EXCLUDED.region_rank ELSE manga_catalog_items.region_rank END,
                     region_confidence = GREATEST(manga_catalog_items.region_confidence, EXCLUDED.region_confidence),
                     popularity_score = GREATEST(manga_catalog_items.popularity_score, EXCLUDED.popularity_score),
+                    source_summary = COALESCE(NULLIF(EXCLUDED.source_summary, ''), manga_catalog_items.source_summary),
+                    summary_bangumi_subject_id = CASE WHEN EXCLUDED.source_summary <> '' THEN NULL
+                                                      ELSE manga_catalog_items.summary_bangumi_subject_id END,
                     synced_at = now()
                 """, id, source, sourceItemId, name, altTitle == null ? "" : altTitle,
                 coverUrl == null ? "" : coverUrl, remarks == null ? "" : remarks,
                 cleanTags.toArray(new String[0]), resolvedEpisodes, titleKey,
-                normRegion, regionRank, safeConf, safePop);
+                normRegion, regionRank, safeConf, safePop, summary == null ? "" : summary.strip());
+    }
+
+    public record Synopsis(String text, Long bangumiSubjectId) {}
+
+    public Optional<Synopsis> synopsis(String source, String sourceItemId) {
+        return jdbc.query("""
+                SELECT source_summary, summary_bangumi_subject_id
+                  FROM manga_catalog_items
+                 WHERE source = ? AND source_item_id = ? AND source_summary <> ''
+                """, (rs, row) -> new Synopsis(rs.getString("source_summary"),
+                rs.getObject("summary_bangumi_subject_id", Long.class)), source, sourceItemId).stream().findFirst();
     }
 
     public record MangaCatalogItem(UUID id, String source, String sourceItemId, String name,
@@ -483,16 +517,7 @@ public class MangaCatalogRepository {
                               COALESCE(episode_count, NULLIF(substring(remarks FROM '([0-9]+)'), '')::int, 0) DESC,
                               synced_at DESC
                 ),
-                best_reg AS (
-                    SELECT DISTINCT ON (%1$s)
-                           %1$s AS group_key,
-                           region, region_rank
-                      FROM manga_catalog_items
-                     ORDER BY %1$s,
-                              region_confidence DESC,
-                              region_rank ASC,
-                              synced_at DESC
-                ),
+                """ + BEST_REGION_CTE + """
                 agg AS (
                     SELECT %2$s AS group_key,
                            COUNT(DISTINCT m.source)::int AS source_count,
@@ -559,9 +584,9 @@ public class MangaCatalogRepository {
                           source_count DESC,
                           recommend_score DESC,
                           id DESC
-                """.formatted(GROUP_KEY_EXPR, GROUP_KEY_EXPR_M);
+                """;
 
-        return jdbc.query(sql, (rs, i) -> {
+        return jdbc.query(sql.formatted(GROUP_KEY_EXPR, GROUP_KEY_EXPR_M, CatalogRanking.CONF_SOURCE_FIELD), (rs, i) -> {
             var array = rs.getArray("tags");
             List<String> tags = array == null ? List.of() : List.of((String[]) array.getArray());
             Number ratingNum = (Number) rs.getObject("rating");

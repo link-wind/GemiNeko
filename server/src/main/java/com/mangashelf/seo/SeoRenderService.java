@@ -42,7 +42,8 @@ public class SeoRenderService {
     private static final String SITE_DESC = "GemiNeko（杰米猫）——无广告的番剧追更、每周新番时刻表、日漫国漫韩漫高分索引与跨源漫画阅读空间，支持 Bangumi / AniList 口碑评分与跨设备进度同步。";
     private static final DateTimeFormatter ISO_DATE = DateTimeFormatter.ISO_LOCAL_DATE.withZone(ZoneOffset.UTC);
     private static final Pattern SAFE_INDEXNOW_KEY = Pattern.compile("^[A-Za-z0-9\\-]{8,128}$");
-    private static final Pattern CATALOG_PATH = Pattern.compile("^/catalog/([0-9a-fA-F\\-]{36})/?$");
+    private static final Pattern CATALOG_PATH = Pattern.compile(
+            "^/catalog/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$");
     private static final Pattern MANGA_EXT_PATH = Pattern.compile("^/manga-ext/([^/]+)/?$");
     private static final Pattern TOP_PATH = Pattern.compile("^/top/([a-z0-9\\-]+)/?$");
 
@@ -159,6 +160,16 @@ public class SeoRenderService {
     public String robotsTxt(String base) {
         return """
                 User-agent: *
+                User-agent: OAI-SearchBot
+                User-agent: ChatGPT-User
+                User-agent: GPTBot
+                User-agent: PerplexityBot
+                User-agent: Perplexity-User
+                User-agent: ClaudeBot
+                User-agent: Claude-SearchBot
+                User-agent: Claude-User
+                User-agent: Google-Extended
+                User-agent: YouBot
                 Allow: /
                 Allow: /llms.txt
                 Allow: /top/
@@ -170,24 +181,14 @@ public class SeoRenderService {
                 Disallow: /login
                 Disallow: /me
                 Disallow: /settings
+                Disallow: /history
+                Disallow: /shelf
                 Disallow: /search
                 Disallow: /uploads
                 Disallow: /read/
                 Disallow: /watch/
                 Disallow: /browse/
                 Disallow: /manga-ext/read/
-
-                User-agent: OAI-SearchBot
-                Allow: /
-
-                User-agent: ChatGPT-User
-                Allow: /
-
-                User-agent: PerplexityBot
-                Allow: /
-
-                User-agent: ClaudeBot
-                Allow: /
 
                 Sitemap: %s/sitemap.xml
                 """.formatted(base);
@@ -421,7 +422,7 @@ public class SeoRenderService {
         if ("/index".equals(cleanPath) || "/anime".equals(cleanPath)) {
             return renderAnimeHub(base);
         }
-        return renderHome(base);
+        return "/".equals(cleanPath) ? renderHome(base) : null;
     }
 
     private String renderHome(String base) {
@@ -637,7 +638,7 @@ public class SeoRenderService {
     private String renderCatalogDetail(String base, UUID id) {
         Optional<SeoRepository.AnimeDetail> found = repo.findAnimeDetail(id);
         if (found.isEmpty()) {
-            return renderHome(base);
+            return null;
         }
         SeoRepository.AnimeDetail d = found.get();
         String title = "《" + d.title() + "》评分、简介与剧集目录 · " + SITE_NAME;
@@ -656,11 +657,11 @@ public class SeoRenderService {
         if (d.episodes() > 0) {
             tvNode.append(",\"numberOfEpisodes\":").append(d.episodes());
         }
-        if (d.rating() != null && d.rating() > 0) {
+        if (d.rating() != null && d.rating() >= 1 && d.rating() <= 10 && d.ratingCount() > 0) {
             tvNode.append(",\"aggregateRating\":{\"@type\":\"AggregateRating\",\"ratingValue\":")
                     .append(String.format(Locale.ROOT, "%.1f", d.rating()))
                     .append(",\"bestRating\":10,\"worstRating\":1,\"ratingCount\":")
-                    .append(Math.max(1, d.ratingCount())).append("}");
+                    .append(d.ratingCount()).append("}");
         }
         tvNode.append("}");
 
@@ -694,10 +695,15 @@ public class SeoRenderService {
     }
 
     private String renderMangaDetail(String base, String rawMangaId, String source) {
-        String mangaId = URLDecoder.decode(rawMangaId, StandardCharsets.UTF_8);
+        String mangaId;
+        try {
+            mangaId = URLDecoder.decode(rawMangaId.replace("+", "%2B"), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException invalidEncoding) {
+            return null;
+        }
         Optional<SeoRepository.MangaDetail> found = repo.findMangaDetail(mangaId, source);
         if (found.isEmpty()) {
-            return renderMangaHub(base, "/manga");
+            return null;
         }
         SeoRepository.MangaDetail d = found.get();
         String title = "《" + d.title() + "》评分、题材与章节目录 · " + SITE_NAME;
@@ -715,11 +721,11 @@ public class SeoRenderService {
         if (d.author() != null && !d.author().isBlank()) {
             bookNode.append(",\"author\":{\"@type\":\"Person\",\"name\":\"").append(escapeJson(d.author())).append("\"}");
         }
-        if (d.rating() != null && d.rating() > 0) {
+        if (d.rating() != null && d.rating() >= 1 && d.rating() <= 10 && d.ratingCount() > 0) {
             bookNode.append(",\"aggregateRating\":{\"@type\":\"AggregateRating\",\"ratingValue\":")
                     .append(String.format(Locale.ROOT, "%.1f", d.rating()))
                     .append(",\"bestRating\":10,\"worstRating\":1,\"ratingCount\":")
-                    .append(Math.max(1, d.ratingCount())).append("}");
+                    .append(d.ratingCount()).append("}");
         }
         bookNode.append("}");
 

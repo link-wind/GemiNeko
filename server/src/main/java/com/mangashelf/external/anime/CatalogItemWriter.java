@@ -5,6 +5,7 @@ import com.mangashelf.external.provider.CatalogRanking;
 import com.mangashelf.external.provider.TagNormalizer;
 import com.mangashelf.ingestion.DomainEventMessage;
 import com.mangashelf.ingestion.DomainEventPublisher;
+import org.jsoup.Jsoup;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
@@ -89,7 +90,7 @@ public class CatalogItemWriter {
                     v.path("vod_pic").asText(""), remarks,
                     categoryId, v.path("type_name").asText(""),
                     playFrom, groupsJson, totalEpisodes, parseTime(v.path("vod_time").asText("")),
-                    tags, releaseYear, region.region(), region.confidence(), sourceScore, sourceHits);
+                    tags, releaseYear, region.region(), region.confidence(), sourceScore, sourceHits, sourceSummary(v));
             if (domainEvents != null && item != null && item.prevEpisodeCount() != null
                     && item.episodeCount() > item.prevEpisodeCount() && item.hasWatchingFavorites()) {
                 domainEvents.publish("external.anime_catalog.episodes_updated",
@@ -103,6 +104,11 @@ public class CatalogItemWriter {
             syncExistingEpisodesIfNeeded(sourceId, upserted, groupsJson, remarks);
         }
         return episodeCount;
+    }
+
+    static String sourceSummary(JsonNode vod) {
+        String summary = Jsoup.parse(vod.path("vod_content").asText("")).text().strip();
+        return summary.isBlank() ? Jsoup.parse(vod.path("vod_blurb").asText("")).text().strip() : summary;
     }
 
     private void syncExistingEpisodesIfNeeded(UUID sourceId, ExternalCatalogRepository.UpsertedItem item,

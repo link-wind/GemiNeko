@@ -355,7 +355,7 @@ export default function Home() {
   )
 }
 
-/** 首屏 Banner：4 张淡入轮播，优先可播 + 贝叶斯高分 + 近期更新条目。 */
+/** 首屏 Banner：4 张轮播，优先可播 + 贝叶斯高分 + 近期更新条目。 */
 function HeroBanner({ items, favIds, onToggleFav }: {
   items: CalendarEntry[]
   favIds: Set<string>
@@ -410,27 +410,14 @@ function HeroBanner({ items, favIds, onToggleFav }: {
   const isBusy = busy !== null && busy === it.catalogItemId
   const isFav = Boolean(it.catalogItemId && favIds.has(it.catalogItemId))
   const canPlay = Boolean(it.workId || it.catalogItemId)
-  const hasBanner = Boolean(it.bannerUrl)
-  const posterUrl = `/api/v1/bangumi-covers/${it.subjectId}?size=large`
-  const detailHref = it.workId ? `/works/${it.workId}` : (it.catalogItemId ? `/catalog/${it.catalogItemId}` : '/index')
   const heroCompleted = isCompletedStatus(it.remarks)
   const heroZhSummary = splitBilingualSummary(it.summary).zh
   const remarksMentionsCount = Boolean(it.remarks && /\d+/.test(it.remarks))
   return (
-    <section className={'hero-slide' + (hasBanner ? ' has-banner' : ' has-poster')}
+    <section className="hero-slide"
              onMouseEnter={() => setPaused(true)}
              onMouseLeave={() => setPaused(false)}>
-      <div key={it.subjectId}
-           className={'hero-bg' + (hasBanner ? ' is-landscape' : ' is-ambient')}
-           style={{ backgroundImage: `url(${hasBanner ? it.bannerUrl : posterUrl})` }} />
-      <div className="hero-shade" />
-
-      {!hasBanner && (
-        <Link to={detailHref} className="hero-poster-showcase"
-              aria-label={`查看《${it.nameCn || it.name}》详情`}>
-          <CoverImage src={posterUrl} alt={it.nameCn || it.name} loading="eager" fetchPriority="high" />
-        </Link>
-      )}
+      <HeroArtwork key={`${it.subjectId}:${it.bannerUrl ?? ''}`} item={it} />
 
       <div className="hero-content">
         <div className="hero-badges">
@@ -473,14 +460,33 @@ function HeroBanner({ items, favIds, onToggleFav }: {
       <div className="hero-thumbs">
         {items.map((x, i) => (
           <button type="button" key={x.subjectId} className={'hero-thumb' + (i === idx ? ' on' : '')}
-                  onClick={() => setIdx(i)} title={x.nameCn || x.name}>
-            <CoverImage src={x.bannerUrl || `/api/v1/bangumi-covers/${x.subjectId}?size=large`}
-                        alt={x.nameCn || x.name} loading="eager" />
+                  aria-pressed={i === idx} onClick={() => setIdx(i)} title={x.nameCn || x.name}>
+            <CoverImage src={`/api/v1/bangumi-covers/${x.subjectId}?size=large`}
+                        alt="" fallbackText={x.nameCn || x.name} loading="eager" />
             <span className="hero-thumb-title">{x.nameCn || x.name}</span>
           </button>
         ))}
       </div>
     </section>
+  )
+}
+
+function HeroArtwork({ item }: { item: CalendarEntry }) {
+  const [bannerReady, setBannerReady] = useState(false)
+
+  return (
+    <div className={`hero-artwork ${bannerReady ? 'has-banner' : 'has-poster'}`} aria-hidden="true">
+      {!bannerReady && (
+        <CoverImage className="hero-poster" src={`/api/v1/bangumi-covers/${item.subjectId}?size=large`}
+                    alt="" fallbackText={item.nameCn || item.name} loading="eager" fetchPriority="high" />
+      )}
+      {item.bannerUrl && (
+        <img className="hero-landscape" src={item.bannerUrl} alt="" decoding="async"
+             onLoad={({ currentTarget }) => setBannerReady(currentTarget.naturalWidth > currentTarget.naturalHeight)}
+             onError={() => setBannerReady(false)} />
+      )}
+      <div className="hero-shade" />
+    </div>
   )
 }
 

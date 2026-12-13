@@ -1,6 +1,7 @@
 package com.mangashelf.external.discovery;
 
 import com.mangashelf.external.anime.BangumiService;
+import com.mangashelf.external.anime.ExternalCatalogRepository;
 import com.mangashelf.external.manga.MangaCatalogRepository;
 import com.mangashelf.external.provider.MangaSource;
 import com.mangashelf.external.provider.MangaSourceRegistry;
@@ -150,14 +151,14 @@ public class RecommendationService {
         if (catalogItemId == null) return List.of();
         int size = Math.min(Math.max(limit, 1), 12);
         List<AnimeCandidate> anchorRows = jdbc.query("""
-                SELECT e.id, e.work_id, e.bangumi_subject_id, e.name, e.cover_url, e.remarks,
+                SELECT e.id, %s AS work_id, e.bangumi_subject_id, e.name, e.cover_url, e.remarks,
                        e.category_id, e.category_name, e.episode_count,
                        b.rating, b.tags, COALESCE(b.in_calendar, false) AS in_calendar,
                        COALESCE(e.resource_updated_at, e.synced_at) AS updated_at
                   FROM external_catalog_items e
                   LEFT JOIN bangumi_subjects b ON b.subject_id = e.bangumi_subject_id
                  WHERE e.id = ?
-                """, (rs, i) -> {
+                """.formatted(ExternalCatalogRepository.publicWorkId("e.work_id")), (rs, i) -> {
             UUID id = rs.getObject("id", UUID.class);
             Long bgmId = (Long) rs.getObject("bangumi_subject_id");
             var ratingDec = rs.getBigDecimal("rating");
@@ -237,7 +238,7 @@ public class RecommendationService {
         // 1. 浏览态观看进度 vs 目录最新集数（排除用户已标记 COMPLETED 的番）
         jdbc.query("""
                 SELECT DISTINCT ON (p.catalog_item_id)
-                       c.id AS catalog_item_id, c.work_id, c.name, c.remarks,
+                       c.id AS catalog_item_id, %s AS work_id, c.name, c.remarks,
                        c.episode_count, c.bangumi_subject_id, c.cover_url,
                        p.ordinal AS watched_ordinal, p.episode_id, p.updated_at
                   FROM catalog_watch_progress p
@@ -248,7 +249,7 @@ public class RecommendationService {
                         WHERE f.user_id = p.user_id AND f.catalog_item_id = c.id AND f.status = 'COMPLETED'
                    )
                  ORDER BY p.catalog_item_id, p.ordinal DESC, p.updated_at DESC
-                """, (rs, i) -> {
+                """.formatted(ExternalCatalogRepository.publicWorkId("c.work_id")), (rs, i) -> {
             UUID cid = rs.getObject("catalog_item_id", UUID.class);
             int watched = rs.getInt("watched_ordinal");
             int latest = rs.getInt("episode_count");
@@ -267,11 +268,12 @@ public class RecommendationService {
         // 2. 物化作品态观看进度 vs 目录最新集数
         jdbc.query("""
                 SELECT DISTINCT ON (p.work_id)
-                       c.id AS catalog_item_id, p.work_id, COALESCE(w.title, c.name) AS title,
+                       c.id AS catalog_item_id, w.id AS work_id, COALESCE(w.title, c.name) AS title,
                        c.remarks, c.episode_count, c.bangumi_subject_id, c.cover_url,
                        p.ordinal AS watched_ordinal, p.episode_id, p.updated_at
                   FROM external_watch_progress p
-                  JOIN works w ON w.id = p.work_id
+                  LEFT JOIN works w ON w.id = p.work_id
+                   AND (w.owner_id = p.user_id OR (w.visibility = 'PUBLIC' AND w.status = 'PUBLISHED'))
                   JOIN external_catalog_items c ON c.work_id = p.work_id
                  WHERE p.user_id = ?
                  ORDER BY p.work_id, p.ordinal DESC, p.updated_at DESC
@@ -379,7 +381,7 @@ public class RecommendationService {
 
     private List<AnimeCandidate> loadAnimeCandidates(int limit) {
         return jdbc.query("""
-                SELECT e.id, e.work_id, e.bangumi_subject_id, e.name, e.cover_url, e.remarks,
+                SELECT e.id, %s AS work_id, e.bangumi_subject_id, e.name, e.cover_url, e.remarks,
                        e.category_id, e.category_name, e.episode_count,
                        b.rating, b.tags, COALESCE(b.in_calendar, false) AS in_calendar,
                        COALESCE(e.resource_updated_at, e.synced_at) AS updated_at
@@ -390,7 +392,7 @@ public class RecommendationService {
                           b.rating DESC NULLS LAST,
                           COALESCE(e.resource_updated_at, e.synced_at) DESC
                  LIMIT ?
-                """, (rs, i) -> {
+                """.formatted(ExternalCatalogRepository.publicWorkId("e.work_id")), (rs, i) -> {
             UUID id = rs.getObject("id", UUID.class);
             Long bgmId = (Long) rs.getObject("bangumi_subject_id");
             var ratingDec = rs.getBigDecimal("rating");

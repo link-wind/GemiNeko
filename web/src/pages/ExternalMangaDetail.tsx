@@ -16,6 +16,7 @@ import { mangaFavKey, useMangaFavorites } from '../useMangaFavorites'
 
 interface ExtManga {
   id: string; title: string; altTitle: string; description: string
+  descriptionBangumiSubjectId: number | null
   coverUrl: string | null; status: string; year: string; tags: string[]
 }
 interface ExtChapter {
@@ -35,6 +36,7 @@ function normalizeSource(raw: {
   item: { source: string; id: string; title: string; altTitle: string
           coverUrl: string | null; year: string | null }
   description: string; status: string; year: string | null
+  descriptionBangumiSubjectId?: number | null
   tags: string[]; chapters: { id: string; label: string; title: string; lang: string
                               pages: number; external: boolean }[]
 }): Detail {
@@ -42,6 +44,7 @@ function normalizeSource(raw: {
     manga: {
       id: raw.item.id, title: raw.item.title, altTitle: raw.item.altTitle ?? '',
       description: raw.description ?? '', coverUrl: raw.item.coverUrl,
+      descriptionBangumiSubjectId: raw.descriptionBangumiSubjectId ?? null,
       status: raw.status ?? '', year: raw.year ?? raw.item.year ?? '',
       tags: raw.tags ?? [],
     },
@@ -444,6 +447,12 @@ export default function ExternalMangaDetail() {
             <p className="detail-synopsis-text">
               {manga.description || '暂无简介，可直接点击上方「开始阅读」或下方章节目录浏览。'}
             </p>
+            {manga.descriptionBangumiSubjectId && (
+              <p>
+                简介来源为 <a href={`https://bgm.tv/subject/${manga.descriptionBangumiSubjectId}`}>Bangumi 番组计划</a>
+                {' · '}<a href="https://bgm.tv/about/copyright">CC BY-SA</a>
+              </p>
+            )}
           </div>
         </div>
 
