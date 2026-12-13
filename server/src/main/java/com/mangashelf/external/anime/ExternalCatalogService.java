@@ -41,6 +41,9 @@ public class ExternalCatalogService {
     private final RuleEngine ruleEngine;
     private final java.util.Map<UUID, java.util.ArrayDeque<Long>> extraLineRateWindows = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.Map<UUID, Long> extraLineItemCooldown = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<UUID, AutoRefreshStamp> autoRefreshStamps = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private record AutoRefreshStamp(int primaryEpisodeCount, long attemptedAtMs) {}
 
     @org.springframework.beans.factory.annotation.Autowired
     public ExternalCatalogService(ExternalCatalogRepository catalogItems, ExternalRepository externals,
@@ -412,19 +415,10 @@ public class ExternalCatalogService {
             return new ExtraLinesResult(false, 0, null, null, "暂无已启用的备用高清规则源。", browseEpisodes(user, itemId));
         }
 
-        // 若该目录条目已挂载过全部启用的 HTML 备用源且已有剧集，直接返回避免重复打上游
+        // 兼容首次挂载与连载追更刷新：即使已挂载备用源，也允许重新拉取最新剧集并幂等补齐新集数
         List<ExternalEpisode> currentEps = externals.listEpisodesByCatalogItem(itemId);
-        List<ExternalSource> missingSources = htmlSources.stream()
-                .filter(s -> currentEps.stream().noneMatch(e -> s.id().equals(e.sourceId())))
-                .toList();
-        if (missingSources.isEmpty()) {
-            String existingLine = currentEps.stream()
-                    .filter(e -> !item.sourceId().equals(e.sourceId()))
-                    .map(ExternalEpisode::lineName)
-                    .findFirst().orElse(null);
-            return new ExtraLinesResult(false, 0, existingLine, item.name(),
-                    "该番剧已加载备用高清线路。", browseEpisodes(user, itemId));
-        }
+        boolean hadAnyBackup = htmlSources.stream()
+                .anyMatch(s -> currentEps.stream().anyMatch(e -> s.id().equals(e.sourceId())));
 
         long now = System.currentTimeMillis();
         Long lastTry = extraLineItemCooldown.get(itemId);
@@ -434,20 +428,126 @@ public class ExternalCatalogService {
         }
         extraLineItemCooldown.put(itemId, now);
 
+        ExtraSyncOutcome outcome = syncHtmlSourcesForItem(item, htmlSources, currentEps);
+
+        BrowseEpisodes refreshed = browseEpisodes(user, itemId);
+        if (outcome.newlyAdded() > 0) {
+            String msg = hadAnyBackup
+                    ? "已更新高清备用线路（新增 " + outcome.newlyAdded() + " 集，共 " + outcome.totalFetched() + " 集）。"
+                    : "已加载高清备用线路（共 " + outcome.totalFetched() + " 集）。";
+            return new ExtraLinesResult(true, outcome.newlyAdded(), outcome.lineName(), outcome.matchedTitle(), msg, refreshed);
+        }
+        if (hadAnyBackup && outcome.totalFetched() > 0) {
+            return new ExtraLinesResult(false, 0, outcome.lineName(), outcome.matchedTitle(),
+                    "高清备用线路已是最新（共 " + outcome.totalFetched() + " 集）。", refreshed);
+        }
+        String msg = outcome.lastFailure() != null
+                ? "备用源请求波动，请稍后重试。"
+                : "备用源暂未收录该番剧或暂无可播直连线路。";
+        return new ExtraLinesResult(false, 0, null, null, msg, refreshed);
+    }
+
+    /**
+     * 后台定时追更（由 Worker 在 catalog.sync 完成后调用）：
+     * 找出已挂载备用高清线但主正片最大集数落后于主源目录的番剧，按批补齐最新集数；
+     * 对同一主源集数已尝试过且无新增的条目在 6 小时内跳过，避免反复打扰上游。
+     */
+    public int refreshLaggingExtraLines(int maxItems) {
+        if (ruleEngine == null || maxItems <= 0) return 0;
+        List<ExternalSource> htmlSources = externals.listSources(true).stream()
+                .filter(this::isHtmlRuleSource)
+                .toList();
+        if (htmlSources.isEmpty()) return 0;
+
+        int queryLimit = Math.min(Math.max(maxItems * 3, 12), 60);
+        List<UUID> candidateIds = jdbc.query("""
+                SELECT c.id
+                FROM external_catalog_items c
+                JOIN external_episodes e
+                  ON e.catalog_item_id = c.id
+                 AND e.source_id <> c.source_id
+                 AND e.episode_type = 'MAIN'
+                GROUP BY c.id, c.episode_count, c.resource_updated_at
+                HAVING MAX(e.ordinal) < c.episode_count
+                ORDER BY c.resource_updated_at DESC NULLS LAST
+                LIMIT ?
+                """, (rs, i) -> rs.getObject(1, UUID.class), queryLimit);
+
+        long now = System.currentTimeMillis();
+        long noChangeCooldownMs = Duration.ofHours(6).toMillis();
+        int refreshedCount = 0;
+        int totalAdded = 0;
+
+        for (UUID itemId : candidateIds) {
+            if (refreshedCount >= maxItems) break;
+            ExternalCatalogItem item = catalogItems.findItem(itemId).orElse(null);
+            if (item == null) continue;
+            AutoRefreshStamp prev = autoRefreshStamps.get(itemId);
+            if (prev != null && prev.primaryEpisodeCount() == item.episodeCount()
+                    && (now - prev.attemptedAtMs()) < noChangeCooldownMs) {
+                continue;
+            }
+            List<ExternalEpisode> currentEps = externals.listEpisodesByCatalogItem(itemId);
+            List<ExternalSource> attachedLaggingSources = htmlSources.stream()
+                    .filter(s -> {
+                        int maxOrd = currentEps.stream()
+                                .filter(e -> s.id().equals(e.sourceId()) && !"EXTRA".equals(e.episodeType()))
+                                .mapToInt(ExternalEpisode::ordinal)
+                                .max().orElse(0);
+                        return maxOrd > 0 && maxOrd < item.episodeCount();
+                    })
+                    .toList();
+            if (attachedLaggingSources.isEmpty()) continue;
+
+            ExtraSyncOutcome outcome = syncHtmlSourcesForItem(item, attachedLaggingSources, currentEps);
+            autoRefreshStamps.put(itemId, new AutoRefreshStamp(item.episodeCount(), System.currentTimeMillis()));
+            refreshedCount++;
+            totalAdded += outcome.newlyAdded();
+            if (refreshedCount < maxItems) {
+                try {
+                    Thread.sleep(300L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        return totalAdded;
+    }
+
+    private record ExtraSyncOutcome(int newlyAdded, int totalFetched, String lineName,
+                                    String matchedTitle, String lastFailure) {}
+
+    private ExtraSyncOutcome syncHtmlSourcesForItem(ExternalCatalogItem item,
+                                                    List<ExternalSource> targetSources,
+                                                    List<ExternalEpisode> currentEps) {
         String bangumiNameCn = loadBangumiNameCn(item.bangumiSubjectId());
         List<String> targetTitles = new ArrayList<>();
         if (bangumiNameCn != null && !bangumiNameCn.isBlank()) targetTitles.add(bangumiNameCn);
         if (item.name() != null && !item.name().isBlank()) targetTitles.add(item.name());
         List<String> keywords = RuleLineMatcher.searchKeywords(bangumiNameCn, item.name());
 
-        int totalAdded = 0;
+        int newlyAdded = 0;
+        int totalFetched = 0;
         String attachedLine = null;
         String matchedTitle = null;
         String lastFailure = null;
-        int rank = 10;
+        int nextRank = currentEps.stream()
+                .filter(e -> !item.sourceId().equals(e.sourceId()))
+                .mapToInt(ExternalEpisode::lineRank)
+                .max().orElse(9) + 1;
 
-        for (ExternalSource source : missingSources) {
+        for (ExternalSource source : targetSources) {
             String lineName = lineNameForRuleSource(source);
+            java.util.Set<Integer> existingOrdinals = currentEps.stream()
+                    .filter(e -> source.id().equals(e.sourceId()) && lineName.equals(e.lineName()))
+                    .map(ExternalEpisode::ordinal)
+                    .collect(java.util.stream.Collectors.toSet());
+            int rank = currentEps.stream()
+                    .filter(e -> source.id().equals(e.sourceId()) && lineName.equals(e.lineName()))
+                    .mapToInt(ExternalEpisode::lineRank)
+                    .findFirst()
+                    .orElse(nextRank);
             try {
                 RuleEngine.SearchResultItem hit = searchBestMatch(source, keywords, targetTitles);
                 if (hit == null) continue;
@@ -456,6 +556,7 @@ public class ExternalCatalogService {
                 if (parsed.isEmpty()) continue;
 
                 int ordinal = 0;
+                int addedForSource = 0;
                 for (RuleEngine.EpisodeItem ep : parsed) {
                     if (ep.url() == null || ep.url().isBlank()) continue;
                     ordinal++;
@@ -463,27 +564,24 @@ public class ExternalCatalogService {
                     String type = EXTRA_PATTERN.matcher(title).find() ? "EXTRA" : "MAIN";
                     externals.insertCatalogEpisode(UUID.randomUUID(), item.id(), source.id(),
                             title, ep.url(), ordinal, lineName, rank, type);
+                    if (!existingOrdinals.contains(ordinal)) {
+                        addedForSource++;
+                    }
                 }
                 if (ordinal > 0) {
-                    totalAdded += ordinal;
+                    totalFetched += ordinal;
+                    newlyAdded += addedForSource;
                     attachedLine = lineName;
                     matchedTitle = hit.name();
-                    rank++;
+                    if (existingOrdinals.isEmpty()) {
+                        nextRank = Math.max(nextRank, rank + 1);
+                    }
                 }
             } catch (Exception e) {
                 lastFailure = e.getMessage();
             }
         }
-
-        BrowseEpisodes refreshed = browseEpisodes(user, itemId);
-        if (totalAdded > 0) {
-            return new ExtraLinesResult(true, totalAdded, attachedLine, matchedTitle,
-                    "已加载高清备用线路（共 " + totalAdded + " 集）。", refreshed);
-        }
-        String msg = lastFailure != null
-                ? "备用源请求波动，请稍后重试。"
-                : "备用源暂未收录该番剧或暂无可播直连线路。";
-        return new ExtraLinesResult(false, 0, null, null, msg, refreshed);
+        return new ExtraSyncOutcome(newlyAdded, totalFetched, attachedLine, matchedTitle, lastFailure);
     }
 
     private RuleEngine.SearchResultItem searchBestMatch(ExternalSource source,

@@ -44,23 +44,34 @@ public class CatalogSyncHandler implements JobHandler {
     private final CatalogScoreRecomputer scoreRecomputer;
     private final HttpClient httpClient;
     private final ProviderResilienceGuard resilience;
+    private final ExternalCatalogService catalogService;
 
     @org.springframework.beans.factory.annotation.Autowired
     public CatalogSyncHandler(ExternalRepository externals, CatalogItemWriter itemWriter,
                               ObjectMapper objectMapper, HotspotCache hotspotCache,
                               CatalogScoreRecomputer scoreRecomputer,
                               ExternalHttpClients httpClients,
-                              ObjectProvider<ProviderResilienceGuard> resilienceProvider) {
+                              ObjectProvider<ProviderResilienceGuard> resilienceProvider,
+                              ObjectProvider<ExternalCatalogService> catalogServiceProvider) {
         this(externals, itemWriter, objectMapper, hotspotCache,
                 scoreRecomputer,
                 httpClients.client(HTTP_TIMEOUT, HttpClient.Redirect.NEVER),
-                resilienceProvider == null ? null : resilienceProvider.getIfAvailable());
+                resilienceProvider == null ? null : resilienceProvider.getIfAvailable(),
+                catalogServiceProvider == null ? null : catalogServiceProvider.getIfAvailable());
     }
 
     CatalogSyncHandler(ExternalRepository externals, CatalogItemWriter itemWriter,
                        ObjectMapper objectMapper, HotspotCache hotspotCache,
                        CatalogScoreRecomputer scoreRecomputer,
                        HttpClient httpClient, ProviderResilienceGuard resilience) {
+        this(externals, itemWriter, objectMapper, hotspotCache, scoreRecomputer, httpClient, resilience, null);
+    }
+
+    CatalogSyncHandler(ExternalRepository externals, CatalogItemWriter itemWriter,
+                       ObjectMapper objectMapper, HotspotCache hotspotCache,
+                       CatalogScoreRecomputer scoreRecomputer,
+                       HttpClient httpClient, ProviderResilienceGuard resilience,
+                       ExternalCatalogService catalogService) {
         this.externals = externals;
         this.itemWriter = itemWriter;
         this.objectMapper = objectMapper;
@@ -68,6 +79,7 @@ public class CatalogSyncHandler implements JobHandler {
         this.scoreRecomputer = scoreRecomputer;
         this.httpClient = httpClient;
         this.resilience = resilience;
+        this.catalogService = catalogService;
     }
 
     @Override
@@ -97,6 +109,16 @@ public class CatalogSyncHandler implements JobHandler {
             }
             for (JsonNode c : cats) {
                 total += syncCategory(ctx, source, c.asInt(), c.asText());
+            }
+        }
+        if (catalogService != null) {
+            try {
+                int addedBackup = catalogService.refreshLaggingExtraLines(8);
+                if (addedBackup > 0) {
+                    log.info("job {} refreshed lagging backup lines: +{} episodes", job.id(), addedBackup);
+                }
+            } catch (Exception e) {
+                log.warn("refresh lagging backup lines after sync failed: {}", e.getMessage());
             }
         }
         if (scoreRecomputer != null) {

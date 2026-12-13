@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api, ApiError } from '../api'
 import { useAuth } from '../auth'
@@ -54,6 +54,7 @@ export default function BrowseWatch() {
   const [displayTitle, setDisplayTitle] = useState('')
   const [overview, setOverview] = useState<PlayerWorkOverview | null>(null)
   const [loadingExtra, setLoadingExtra] = useState(false)
+  const autoRefreshedExtraRef = useRef<string | null>(null)
 
   const all = data?.lines.flatMap(l => l.episodes) ?? []
   const current = all.find(e => e.id === episodeId) ?? null
@@ -193,7 +194,7 @@ export default function BrowseWatch() {
     }
   }
 
-  async function loadExtraLines() {
+  async function loadExtraLines(silent = false) {
     if (!itemId || loadingExtra) return
     setLoadingExtra(true)
     try {
@@ -205,8 +206,12 @@ export default function BrowseWatch() {
         episodes: BrowseEpisodes
       }>(`/api/v1/catalog-items/${itemId}/extra-lines`, {})
       if (res.episodes) setData(res.episodes)
-      showToast(res.message || (res.added ? '已加载高清备用线路' : '暂无新增备用线路'), res.added ? 'success' : 'info')
-      if (res.added && res.lineName && res.episodes) {
+      if (!silent) {
+        showToast(res.message || (res.added ? '已加载高清备用线路' : '暂无新增备用线路'), res.added ? 'success' : 'info')
+      } else if (res.added && res.addedEpisodes > 0) {
+        showToast(res.message || `备用高清线路已自动更新（新增 ${res.addedEpisodes} 集）`, 'success')
+      }
+      if (!silent && !hasBackupLine && res.added && res.lineName && res.episodes) {
         const addedLine = res.episodes.lines.find(l => l.name === res.lineName)
         const targetEp = addedLine?.episodes.find(e => e.episodeType === tab && e.ordinal === current?.ordinal)
           ?? addedLine?.episodes.find(e => e.episodeType === tab)
@@ -217,7 +222,9 @@ export default function BrowseWatch() {
         }
       }
     } catch (e) {
-      showToast(e instanceof ApiError ? e.message : '加载备用线路失败', 'error')
+      if (!silent) {
+        showToast(e instanceof ApiError ? e.message : '加载备用线路失败', 'error')
+      }
     } finally {
       setLoadingExtra(false)
     }
@@ -225,7 +232,27 @@ export default function BrowseWatch() {
 
   const lines = data?.lines ?? []
   const displayLines = lines.map((l, idx) => ({ key: l.name, label: formatAnimeLine(idx, l.name) }))
-  const hasBackupLine = lines.some(l => l.name === '7sefun_mp4' || l.name.startsWith('ext_'))
+  const isBackupLineName = (name: string) => name === '7sefun_mp4' || name.startsWith('ext_')
+  const hasBackupLine = lines.some(l => isBackupLineName(l.name))
+  const maxMainOrd = (list: BrowseEpisode[]) => list
+    .filter(e => e.episodeType !== 'EXTRA')
+    .reduce((m, e) => Math.max(m, e.ordinal), 0)
+  const primaryMaxOrd = lines
+    .filter(l => !isBackupLineName(l.name))
+    .reduce((m, l) => Math.max(m, maxMainOrd(l.episodes)), 0)
+  const backupMaxOrd = lines
+    .filter(l => isBackupLineName(l.name))
+    .reduce((m, l) => Math.max(m, maxMainOrd(l.episodes)), 0)
+  const backupLagging = hasBackupLine && primaryMaxOrd > backupMaxOrd
+
+  // 当已挂载的高清备用线集数落后于主源时，首次进入静默自动追更一次
+  useEffect(() => {
+    if (!itemId || !backupLagging || loadingExtra) return
+    if (autoRefreshedExtraRef.current === itemId) return
+    autoRefreshedExtraRef.current = itemId
+    void loadExtraLines(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [itemId, backupLagging])
   const activeLineLabel = displayLines.find(l => l.key === line)?.label ?? '国内线路 1'
   const lineAllEpisodes = lines.find(l => l.name === line)?.episodes ?? []
   const mainCount = lineAllEpisodes.filter(e => e.episodeType !== 'EXTRA').length
@@ -262,15 +289,15 @@ export default function BrowseWatch() {
           ?? targetLine?.episodes.find(e => e.episodeType === tab)
         if (match) goto(match.id)
       }}
-      lineExtraAction={!hasBackupLine ? (
+      lineExtraAction={(!hasBackupLine || backupLagging) ? (
         <button
           type="button"
           className="watch-line-pill"
           disabled={loadingExtra}
-          onClick={() => void loadExtraLines()}
-          title="从备用高清源按需检索并加载 MP4 直连线路"
+          onClick={() => void loadExtraLines(false)}
+          title={hasBackupLine ? '从备用高清源增量同步最新剧集' : '从备用高清源按需检索并加载 MP4 直连线路'}
         >
-          {loadingExtra ? '检索备用线…' : '+ 高清直连线'}
+          {loadingExtra ? (hasBackupLine ? '同步备用线…' : '检索备用线…') : (hasBackupLine ? '↻ 更新高清线' : '+ 高清直连线')}
         </button>
       ) : null}
       hasExtra={lineAllEpisodes.some(e => e.episodeType === 'EXTRA')}
