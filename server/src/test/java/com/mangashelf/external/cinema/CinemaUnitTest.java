@@ -398,7 +398,7 @@ class CinemaUnitTest {
         AtomicInteger requests = new AtomicInteger();
         server.createContext("/3/", ex -> {
             requests.incrementAndGet();
-            if (!ex.getRequestURI().getQuery().equals("language=zh-CN&append_to_response=credits,recommendations")) {
+            if (!ex.getRequestURI().getQuery().equals("language=zh-CN&append_to_response=credits,recommendations,similar")) {
                 respondJson(ex, 400, "{}");
                 return;
             }
@@ -411,11 +411,14 @@ class CinemaUnitTest {
                          "credits":{"crew":[{"job":"Writer","name":"甲"},{"job":"Director","name":"乙"},
                                             {"job":"Director","name":"乙"}],
                                     "cast":[{"name":"丙"},{"name":"丙 "},{"name":"丁"}]},
-                         "recommendations":{"results":[{"id":0},{"id":8,"title":"推荐","genre_ids":[18],
+                         "recommendations":{"results":[{"id":0},{"id":7,"title":"自身过滤"},{"id":8,"title":"推荐","genre_ids":[18],
                               "poster_path":"/r.jpg","backdrop_path":"/s.png"},
                               {"id":9,"original_title":"Original","poster_path":"../bad.jpg","backdrop_path":"/a/b.jpg"},
                               {"id":10,"title":"A"},{"id":11,"title":"B"},{"id":12,"title":"C"},
-                              {"id":13,"title":"D"},{"id":14,"title":"E"},{"id":15,"title":"F"}]}}
+                              {"id":13,"title":"D"},{"id":14,"title":"E"},{"id":15,"title":"F"}]},
+                         "similar":{"results":[{"id":8,"title":"重复过滤"},{"id":16,"title":"G"},
+                              {"id":17,"title":"H"},{"id":18,"title":"I"},{"id":19,"title":"J"},
+                              {"id":20,"title":"K"},{"id":21,"title":"L"},{"id":22,"title":"M"}]}}
                         """);
                 case "/3/tv/7" -> respondJson(ex, 200, """
                         {"id":7,"name":"剧集","original_name":"Series","first_air_date":"2024-03-04",
@@ -452,7 +455,7 @@ class CinemaUnitTest {
         String proxy = "/api/v1/cinema/tmdb-poster?path=%2F";
         assertEquals(proxy + "m.jpg", movie.coverProxyUrl());
         assertEquals(proxy + "b.webp&size=w1280", movie.backdropProxyUrl());
-        assertEquals(7, movie.recommendations().size());
+        assertEquals(14, movie.recommendations().size());
         assertEquals(proxy + "r.jpg", movie.recommendations().getFirst().coverProxyUrl());
         assertEquals(proxy + "s.png&size=w1280", movie.recommendations().getFirst().backdropProxyUrl());
         assertEquals("", movie.recommendations().get(1).coverProxyUrl());

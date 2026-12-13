@@ -223,8 +223,9 @@ function DetailContent({ entry, title, tmdb, initial }: {
   const line = sources.line ?? (saved && lines[saved.lineIndex] ? saved.lineIndex : 0)
   const episodes = lines[line]?.episodes ?? []
   const resume = saved && episodes.find(ep => ep.ordinal === saved.ordinal)
+  const tmdbRef = entry.provider === 'tmdb' ? { type: entry.type, id: entry.id } : null
   const play = current && episodes.length
-    ? playUrl(current, sources.line ?? (resume ? line : undefined), resume?.ordinal)
+    ? playUrl(current, sources.line ?? (resume ? line : undefined), resume?.ordinal, tmdbRef)
     : ''
   const douban = entry.provider === 'douban' ? entry : undefined
   // 近似匹配和改词搜索可供播放，但不能用另一部影片的演职员覆盖当前作品。
@@ -403,6 +404,7 @@ function DetailContent({ entry, title, tmdb, initial }: {
             watched={saved?.ordinal}
             title={title}
             original={original}
+            tmdbRef={tmdbRef}
           />
         </div>
       </section>
@@ -429,13 +431,14 @@ function formatSourceOption(item: { sourceName: string; title: string; year?: st
   return parts.join(' · ')
 }
 
-function EpisodeSection({ sources, current, line, watched, title, original }: {
+function EpisodeSection({ sources, current, line, watched, title, original, tmdbRef }: {
   sources: ReturnType<typeof useSourceSelection>
   current?: CinemaVodDetail
   line: number
   watched?: number
   title: string
   original: string
+  tmdbRef: { type: MediaType; id: number } | null
 }) {
   const { search, choices, choose, query, find, key, setLine } = sources
   const [searchOpen, setSearchOpen] = useState(false)
@@ -630,7 +633,7 @@ function EpisodeSection({ sources, current, line, watched, title, original }: {
               <Link
                 key={ep.ordinal}
                 className={'detail-ep-card' + (isWatched ? ' is-watched' : '')}
-                to={playUrl(current, line, ep.ordinal)}
+                to={playUrl(current, line, ep.ordinal, tmdbRef)}
                 title={heading}
               >
                 <div className="detail-ep-badge">

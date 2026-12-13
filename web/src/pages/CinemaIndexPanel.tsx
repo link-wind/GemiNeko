@@ -1,7 +1,14 @@
 import { Clapperboard } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import {
+  ApiError,
+  cinemaApi,
+  type CinemaChannel,
+  type CinemaPageResult,
+  type DoubanDiscoverPage,
+  type TmdbDiscoverPage,
+} from '../api'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { cinemaApi, type CinemaChannel, type CinemaPageResult, type DoubanDiscoverPage, type TmdbDiscoverPage } from '../api'
 import {
   CinemaCard,
   CinemaError,
@@ -11,10 +18,82 @@ import {
 } from '../components/CinemaDiscovery'
 import Pagination from '../components/Pagination'
 import EmptyState from '../components/ui/EmptyState'
-import { preferredSource, useCinemaRequest, useCinemaSources, workKey, type MediaType } from '../lib/cinema'
+import { preferredSource, useCinemaRequest, useCinemaSources, workKey, type CinemaWork, type MediaType } from '../lib/cinema'
 
 type Choice = [string, string]
 type CinemaPage = TmdbDiscoverPage | DoubanDiscoverPage | CinemaPageResult
+
+const PAGE_SIZE = 28
+const TMDB_UPSTREAM_PAGE_SIZE = 20
+const TMDB_MAX_UPSTREAM_PAGES = 500
+const TMDB_MAX_UI_PAGES = Math.floor((TMDB_MAX_UPSTREAM_PAGES * TMDB_UPSTREAM_PAGE_SIZE) / PAGE_SIZE)
+const LATEST_UPSTREAM_PAGE_SIZE = 20
+const LATEST_MAX_UPSTREAM_PAGES = 200
+const LATEST_MAX_UI_PAGES = Math.floor((LATEST_MAX_UPSTREAM_PAGES * LATEST_UPSTREAM_PAGE_SIZE) / PAGE_SIZE)
+
+async function fetchRepaginated<P extends { items: CinemaWork[] }>(
+  uiPage: number,
+  upstreamUnit: number,
+  maxUpstreamPages: number,
+  fetchUpstream: (upstreamPage: number) => Promise<P>,
+  readMeta: (pageData: P) => { totalPages: number; totalResults: number },
+): Promise<{
+  first: P
+  items: P['items']
+  totalPages: number
+  totalResults: number
+}> {
+  const start = (uiPage - 1) * PAGE_SIZE
+  const end = uiPage * PAGE_SIZE
+  const uStart = Math.floor(start / upstreamUnit) + 1
+  const uEnd = Math.floor((end - 1) / upstreamUnit) + 1
+
+  const first = await fetchUpstream(uStart)
+  const meta = readMeta(first)
+  const cappedUpstreamPages = Math.max(1, Math.min(meta.totalPages, maxUpstreamPages))
+  const effectiveUnit = first.items.length > upstreamUnit ? first.items.length : upstreamUnit
+
+  // 若上游本身单页就 >= 28 条（少数 30 条/页片源），直接按单页返回避免错位
+  if (effectiveUnit >= PAGE_SIZE) {
+    return {
+      first,
+      items: first.items.slice(0, PAGE_SIZE) as P['items'],
+      totalPages: cappedUpstreamPages,
+      totalResults: meta.totalResults,
+    }
+  }
+
+  const lastNeeded = Math.min(uEnd, cappedUpstreamPages)
+  const extraPages = lastNeeded > uStart
+    ? await Promise.all(
+      Array.from({ length: lastNeeded - uStart }, (_, idx) => fetchUpstream(uStart + 1 + idx)),
+    )
+    : []
+
+  const combined: CinemaWork[] = []
+  const seen = new Set<string>()
+  for (const chunk of [first, ...extraPages]) {
+    for (const item of chunk.items) {
+      const k = workKey(item)
+      if (!seen.has(k)) {
+        seen.add(k)
+        combined.push(item)
+      }
+    }
+  }
+
+  const offset = start - (uStart - 1) * upstreamUnit
+  const sliced = combined.slice(offset, offset + PAGE_SIZE) as P['items']
+  const cappedTotal = Math.min(meta.totalResults, cappedUpstreamPages * upstreamUnit)
+  const totalPages = Math.max(1, Math.ceil(Math.max(cappedTotal, sliced.length) / PAGE_SIZE))
+
+  return {
+    first,
+    items: sliced,
+    totalPages,
+    totalResults: meta.totalResults,
+  }
+}
 
 const currentYear = new Date().getFullYear()
 const YEAR_PILLS: Choice[] = [
@@ -82,7 +161,10 @@ export default function CinemaIndexPanel({ viewMode }: { viewMode: 'grid' | 'lis
 
   const channel = (channels.find(([key]) => key === params.get('channel')) ?? channels[0])?.[0]
   const type: MediaType = params.get('type') === 'tv' ? 'tv' : 'movie'
-  const page = Math.min(positive(params.get('page')) || 1, channel === 'douban' ? 10 : channel === 'latest' ? 200 : 500)
+  const page = Math.min(
+    positive(params.get('page')) || 1,
+    channel === 'douban' ? 10 : channel === 'latest' ? LATEST_MAX_UI_PAGES : TMDB_MAX_UI_PAGES,
+  )
   const tag = params.get('tag') || '热门'
   const sort = params.get('sort')
   const doubanSort = sort === 'rank' || sort === 'time' ? sort : 'recommend'
@@ -109,11 +191,42 @@ export default function CinemaIndexPanel({ viewMode }: { viewMode: 'grid' | 'lis
   const queryKey = channel === 'tmdb' ? [channel, type, feed, genre, year, tmdbSort, page]
     : channel === 'douban' ? [channel, type, tag, doubanSort, page]
     : channel === 'latest' && source ? [channel, source, typeId, page] : null
+  const queryKeyStr = queryKey ? JSON.stringify(queryKey) : null
 
-  const results = useCinemaRequest<CinemaPage>(queryKey && JSON.stringify(queryKey), () => {
-    if (channel === 'tmdb') return cinemaApi.tmdbDiscover({ type, feed, genre, year, sort: tmdbSort, page })
-    if (channel === 'douban') return cinemaApi.doubanDiscover({ type, tag, sort: doubanSort, page, limit: 21 })
-    return cinemaApi.latest(source, { typeId, page })
+  const results = useCinemaRequest<CinemaPage>(queryKeyStr, async () => {
+    if (channel === 'tmdb') {
+      const repaged = await fetchRepaginated(
+        page,
+        TMDB_UPSTREAM_PAGE_SIZE,
+        TMDB_MAX_UPSTREAM_PAGES,
+        p => cinemaApi.tmdbDiscover({ type, feed, genre, year, sort: tmdbSort, page: p }),
+        d => ({ totalPages: d.totalPages, totalResults: d.totalResults }),
+      )
+      return {
+        ...repaged.first,
+        page,
+        totalPages: repaged.totalPages,
+        totalResults: repaged.totalResults,
+        items: repaged.items,
+      }
+    }
+    if (channel === 'douban') {
+      return cinemaApi.doubanDiscover({ type, tag, sort: doubanSort, page, limit: PAGE_SIZE })
+    }
+    const repaged = await fetchRepaginated(
+      page,
+      LATEST_UPSTREAM_PAGE_SIZE,
+      LATEST_MAX_UPSTREAM_PAGES,
+      p => cinemaApi.latest(source, { typeId, page: p }),
+      d => ({ totalPages: d.pageCount, totalResults: d.total }),
+    )
+    return {
+      ...repaged.first,
+      page,
+      pageCount: repaged.totalPages,
+      total: repaged.totalResults,
+      items: repaged.items,
+    }
   })
 
   useEffect(() => {
@@ -175,6 +288,9 @@ export default function CinemaIndexPanel({ viewMode }: { viewMode: 'grid' | 'lis
   if (!channel) return <NoCinemaSources />
 
   const data = results.data
+  const resultsErrorText = results.error instanceof ApiError && results.error.message
+    ? results.error.message
+    : '影片加载失败，请重试或切换来源'
   const facets = channel === 'tmdb' ? genres : channel === 'douban' ? tags : categories
   const genreChoices: Choice[] = genres.data?.genres.map(g => [String(g.id), g.name]) ?? []
   const categoryChoices: Choice[] = categories.data?.items.map(c => [String(c.typeId), c.name]) ?? []
@@ -343,7 +459,7 @@ export default function CinemaIndexPanel({ viewMode }: { viewMode: 'grid' | 'lis
         {facets.failed && <CinemaError label="筛选选项加载失败" retry={facets.retry} />}
       </div>
 
-      {results.failed && <CinemaError label="影片加载失败，请重试或切换来源" retry={results.retry} />}
+      {results.failed && <CinemaError label={resultsErrorText} retry={results.retry} />}
 
       {(results.loading || sources.loading) && !data ? (
         <CinemaPosterSkeleton count={14} />

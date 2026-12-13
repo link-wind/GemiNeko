@@ -25,8 +25,10 @@ import java.util.regex.Pattern;
 @Service
 public class DoubanCinemaService {
 
-    private static final long TAGS_TTL_MS = Duration.ofHours(6).toMillis();
-    private static final long DISCOVER_TTL_MS = Duration.ofMinutes(30).toMillis();
+    private static final long TAGS_TTL_MS = Duration.ofHours(12).toMillis();
+    private static final long DISCOVER_TTL_MS = Duration.ofHours(2).toMillis();
+    private static final long STALE_TTL_MS = Duration.ofHours(24).toMillis();
+    private static final int SHARED_PAGE1_FETCH_LIMIT = 28;
     private static final Set<String> ALLOWED_TYPES = Set.of("movie", "tv");
     private static final Set<String> ALLOWED_SORTS = Set.of("recommend", "time", "rank");
     private static final Pattern DOUBAN_POSTER_PATTERN = Pattern.compile(
@@ -59,7 +61,9 @@ public class DoubanCinemaService {
     private final CoverCacheService coverCache;
     private final CinemaUriValidator uriValidator;
     private final BoundedTtlCache<List<String>> tagsCache = new BoundedTtlCache<>(16);
+    private final BoundedTtlCache<List<String>> staleTagsCache = new BoundedTtlCache<>(16);
     private final BoundedTtlCache<DoubanDiscoverPage> discoverCache = new BoundedTtlCache<>(256);
+    private final BoundedTtlCache<DoubanDiscoverPage> staleDiscoverCache = new BoundedTtlCache<>(256);
 
     public DoubanCinemaService(DoubanCinemaClient client,
                                CoverCacheService coverCache,
@@ -75,11 +79,20 @@ public class DoubanCinemaService {
         if (cached != null) {
             return new DoubanTagsResult(type, cached);
         }
-        List<String> fetched = client.fetchTags(type);
-        if (!fetched.isEmpty()) {
-            tagsCache.put(type, fetched, TAGS_TTL_MS);
+        try {
+            List<String> fetched = client.fetchTags(type);
+            if (!fetched.isEmpty()) {
+                tagsCache.put(type, fetched, TAGS_TTL_MS);
+                staleTagsCache.put(type, fetched, STALE_TTL_MS);
+            }
+            return new DoubanTagsResult(type, fetched);
+        } catch (ApiException e) {
+            List<String> stale = staleTagsCache.get(type);
+            if (stale != null && !stale.isEmpty()) {
+                return new DoubanTagsResult(type, stale);
+            }
+            throw e;
         }
-        return new DoubanTagsResult(type, fetched);
     }
 
     public List<String> tags(String rawType) {
@@ -93,29 +106,49 @@ public class DoubanCinemaService {
         int page = Math.max(1, Math.min(rawPage, 10));
         int limit = Math.max(1, Math.min(rawLimit, 40));
 
-        String key = type + "|" + tag + "|" + sort + "|" + page + "|" + limit;
+        // 首页(14/20)、播放页(12)与索引页(28)在第 1 页共享同一份 28 条上游抓取缓存，显著降低豆瓣请求频次
+        int fetchLimit = (page == 1 && limit <= SHARED_PAGE1_FETCH_LIMIT) ? SHARED_PAGE1_FETCH_LIMIT : limit;
+        String key = type + "|" + tag + "|" + sort + "|" + page + "|" + fetchLimit;
         DoubanDiscoverPage cached = discoverCache.get(key);
         if (cached != null) {
-            return cached;
+            return slicePage(cached, limit);
         }
-        int pageStart = (page - 1) * limit;
-        List<DoubanCinemaClient.RawSubject> rawItems = client.fetchSubjects(type, tag, sort, pageStart, limit);
-        List<DoubanItem> items = rawItems.stream()
-                .map(r -> new DoubanItem(
-                        r.id(),
-                        r.title(),
-                        r.rate(),
-                        toPosterProxyUrl(r.cover()),
-                        r.url(),
-                        r.episodesInfo(),
-                        r.isNew()))
-                .toList();
-        boolean hasMore = items.size() >= limit && page < 10;
-        DoubanDiscoverPage result = new DoubanDiscoverPage(type, tag, sort, page, limit, hasMore, items);
-        if (!items.isEmpty()) {
-            discoverCache.put(key, result, DISCOVER_TTL_MS);
+        int pageStart = (page - 1) * fetchLimit;
+        try {
+            List<DoubanCinemaClient.RawSubject> rawItems = client.fetchSubjects(type, tag, sort, pageStart, fetchLimit);
+            List<DoubanItem> items = rawItems.stream()
+                    .map(r -> new DoubanItem(
+                            r.id(),
+                            r.title(),
+                            r.rate(),
+                            toPosterProxyUrl(r.cover()),
+                            r.url(),
+                            r.episodesInfo(),
+                            r.isNew()))
+                    .toList();
+            boolean hasMore = items.size() >= fetchLimit && page < 10;
+            DoubanDiscoverPage fetched = new DoubanDiscoverPage(type, tag, sort, page, fetchLimit, hasMore, items);
+            if (!items.isEmpty()) {
+                discoverCache.put(key, fetched, DISCOVER_TTL_MS);
+                staleDiscoverCache.put(key, fetched, STALE_TTL_MS);
+            }
+            return slicePage(fetched, limit);
+        } catch (ApiException e) {
+            DoubanDiscoverPage stale = staleDiscoverCache.get(key);
+            if (stale != null && !stale.items().isEmpty()) {
+                return slicePage(stale, limit);
+            }
+            throw e;
         }
-        return result;
+    }
+
+    private static DoubanDiscoverPage slicePage(DoubanDiscoverPage full, int limit) {
+        if (full.limit() == limit && full.items().size() <= limit) {
+            return full;
+        }
+        List<DoubanItem> sliced = full.items().size() > limit ? full.items().subList(0, limit) : full.items();
+        boolean hasMore = (full.items().size() > limit || full.hasMore()) && full.page() < 10;
+        return new DoubanDiscoverPage(full.type(), full.tag(), full.sort(), full.page(), limit, hasMore, List.copyOf(sliced));
     }
 
     public CoverCacheService.CoverData fetchPoster(String rawUrl) {

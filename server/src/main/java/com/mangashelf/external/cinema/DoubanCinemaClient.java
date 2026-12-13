@@ -175,11 +175,15 @@ public class DoubanCinemaClient {
                 .header("User-Agent", UA)
                 .header("Referer", referer)
                 .header("Accept", "application/json, text/plain, */*")
+                .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
                 .GET()
                 .build();
         ProviderResilienceGuard.CheckedSupplier<JsonNode> task = () -> {
             HttpResponse<byte[]> resp = httpClient.send(req, BoundedBodyHandler.ofMaxBytes(MAX_JSON_BYTES, "1 MiB"));
             int status = resp.statusCode();
+            if (status == 302 || status == 403 || status == 418 || status == 429) {
+                throw new IOException("豆瓣触发临时限流（HTTP " + status + "），请稍后重试或切换 TMDB / 片源片库");
+            }
             if (status != 200) {
                 throw new IOException("豆瓣接口返回 HTTP " + status);
             }

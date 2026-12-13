@@ -202,7 +202,7 @@ public class TmdbCinemaClient {
     public RawTmdbDetail fetchDetail(String type, long tmdbId) {
         requireConfigured();
         JsonNode root = fetchApiJson("detail", "/" + type + "/" + tmdbId,
-                "language=zh-CN&append_to_response=credits,recommendations");
+                "language=zh-CN&append_to_response=credits,recommendations,similar");
         RawTmdbItem item = parseItem(type, root);
         if (item.id() != tmdbId || item.title().isBlank()) {
             throw new ApiException(503, "TMDB_UNAVAILABLE", "TMDB 影片详情数据不完整。");
@@ -218,6 +218,11 @@ public class TmdbCinemaClient {
         if (countries.isEmpty()) {
             countries = names(root.path("origin_country"), 4, Set.of());
         }
+        List<RawTmdbItem> recommendations = mergeRecommendations(
+                type, tmdbId,
+                root.path("recommendations").path("results"),
+                root.path("similar").path("results"),
+                14);
         return new RawTmdbDetail(item.id(), item.title(), item.originalTitle(), root.path("tagline").asText("").trim(),
                 item.overview(), item.releaseDate(), item.voteAverage(), root.path("vote_count").asInt(0),
                 item.posterPath(), item.backdropPath(), runtime(root, tv),
@@ -225,7 +230,27 @@ public class TmdbCinemaClient {
                 tv ? root.path("number_of_episodes").asInt(0) : 0,
                 statusLabel(root.path("status").asText("").trim()), countries, parseGenres(root.path("genres")),
                 directors, names(credits.path("cast"), 10, Set.of()),
-                parseItems(type, root.path("recommendations").path("results"), 7));
+                recommendations);
+    }
+
+    private static List<RawTmdbItem> mergeRecommendations(
+            String type, long selfId, JsonNode primary, JsonNode secondary, int limit) {
+        List<RawTmdbItem> merged = new ArrayList<>(limit);
+        java.util.Set<Long> seen = new java.util.HashSet<>();
+        seen.add(selfId);
+        for (JsonNode source : List.of(primary, secondary)) {
+            if (!source.isArray()) continue;
+            for (JsonNode row : source) {
+                RawTmdbItem item = parseItem(type, row);
+                if (item.id() > 0 && !item.title().isBlank() && seen.add(item.id())) {
+                    merged.add(item);
+                    if (merged.size() == limit) {
+                        return List.copyOf(merged);
+                    }
+                }
+            }
+        }
+        return List.copyOf(merged);
     }
 
     private static int runtime(JsonNode root, boolean tv) {

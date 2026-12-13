@@ -1,7 +1,7 @@
 import {
   AlertTriangle, ArrowLeft, ArrowRight, ArrowUpDown, ChevronDown, ChevronUp,
   ExternalLink, Film, Lightbulb, Radio, RectangleHorizontal, RefreshCw,
-  Server, Share2, ShieldCheck, Sparkles,
+  Server, Share2, ShieldCheck, Sparkles, Star,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -14,15 +14,17 @@ import {
   type CinemaProgressSnapshot,
   type CinemaSearchHit,
   type CinemaVodDetail,
+  type TmdbDetail,
 } from '../api'
 import { useAuth } from '../auth'
+import { CinemaCard } from '../components/CinemaDiscovery'
 import { CheckCircleIcon, HeartIcon } from '../components/Icons'
 import Player from '../components/Player'
 import { useToast } from '../components/Toast'
 import EmptyState from '../components/ui/EmptyState'
 import Switch from '../components/ui/Switch'
 import { pageTitle } from '../lib/brand'
-import { detailUrlFromSource, useCinemaSearchStream } from '../lib/cinema'
+import { detailUrlFromSource, useCinemaSearchStream, workKey, type CinemaWork, type MediaType } from '../lib/cinema'
 import { latestProgress, saveLocalProgress } from '../lib/cinemaProgress'
 import type { HlsAdCleanStats } from '../lib/hlsAdFilter'
 
@@ -39,7 +41,18 @@ function cleanEpSub(ep: CinemaPlayEpisode): string {
   return raw
 }
 
-/** 影视多源聚合播放页：复用全站 <Player />，支持去广告清单代理、登录态云端收藏/进度同步与无感换源。 */
+function inferMediaType(detail: CinemaVodDetail | null, episodeCount: number): MediaType {
+  const category = detail?.typeName ?? ''
+  if (/电影|片$/.test(category)) return 'movie'
+  if (/剧|连续|综艺|动漫/.test(category)) return 'tv'
+  return episodeCount > 1 ? 'tv' : 'movie'
+}
+
+function normTitleKey(raw: string): string {
+  return raw.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '')
+}
+
+/** 影视多源聚合播放页：复用全站 <Player />，支持客户端 HLS 去广告、登录态云端收藏/进度同步、无感换源与相似推荐。 */
 export default function CinemaPlay() {
   const { me, loading: authLoading } = useAuth()
   const meId = me?.id ?? null
@@ -50,11 +63,19 @@ export default function CinemaPlay() {
   const vodId = (params.get('id') ?? '').trim()
   const queryTitle = (params.get('q') ?? '').trim()
   const urlEpParam = (params.get('ep') ?? '').trim()
+  const rawTmdbType = (params.get('tmdbType') ?? '').trim()
+  const tmdbType: MediaType | null = rawTmdbType === 'movie' || rawTmdbType === 'tv' ? rawTmdbType : null
+  const rawTmdbId = (params.get('tmdbId') ?? '').trim()
+  const tmdbId = /^\d+$/.test(rawTmdbId) && Number(rawTmdbId) > 0 ? Number(rawTmdbId) : 0
 
   const urlLineParam = params.get('line') ?? ''
   const requestedLine = /^\d+$/.test(urlLineParam) ? Number(urlLineParam) : -1
 
   const [detail, setDetail] = useState<CinemaVodDetail | null>(null)
+  const [tmdbMeta, setTmdbMeta] = useState<TmdbDetail | null>(null)
+  const [tmdbLoading, setTmdbLoading] = useState(false)
+  const [similarItems, setSimilarItems] = useState<CinemaWork[]>([])
+  const [similarIsTmdb, setSimilarIsTmdb] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [reloadTick, setReloadTick] = useState(0)
@@ -110,6 +131,23 @@ export default function CinemaPlay() {
 
   // 从详情页底部选集进入时，播放器应立即可见。
   useEffect(() => { window.scrollTo(0, 0) }, [])
+
+  // 若 URL 携带 TMDB 上下文，并行拉取已缓存的 TMDB 详情（高清代理封面、评分、简介与相似影片推荐）
+  useEffect(() => {
+    if (!tmdbType || !tmdbId) {
+      setTmdbMeta(null)
+      setTmdbLoading(false)
+      return
+    }
+    let cancelled = false
+    setTmdbMeta(null)
+    setTmdbLoading(true)
+    cinemaApi.tmdbDetail(tmdbType, tmdbId)
+      .then(meta => { if (!cancelled) setTmdbMeta(meta) })
+      .catch(() => { if (!cancelled) setTmdbMeta(null) })
+      .finally(() => { if (!cancelled) setTmdbLoading(false) })
+    return () => { cancelled = true }
+  }, [tmdbType, tmdbId])
 
   // 同步文档标题兜底（缺参/加载态）
   useEffect(() => {
@@ -551,9 +589,13 @@ export default function CinemaPlay() {
     next.set('source', hit.sourceKey)
     next.set('id', hit.vodId)
     next.set('q', effectiveSearchTitle || hit.title)
+    if (tmdbType && tmdbId > 0) {
+      next.set('tmdbType', tmdbType)
+      next.set('tmdbId', String(tmdbId))
+    }
     setParams(next)
     showToast(`正在切换至「${hit.sourceName}」…`, 'info')
-  }, [sourceKey, vodId, detail, currentEpisode, lineIndex, persistProgressFor, effectiveSearchTitle, setParams, showToast])
+  }, [sourceKey, vodId, detail, currentEpisode, lineIndex, persistProgressFor, effectiveSearchTitle, tmdbType, tmdbId, setParams, showToast])
 
   const nextDirectLineIdx = useMemo(() => {
     if (!detail) return -1
@@ -746,6 +788,82 @@ export default function CinemaPlay() {
     nextDirectLineIdx, nextAlternativeSource, selectLine, switchSource,
   ])
 
+  const effectiveMediaType: MediaType = tmdbType ?? inferMediaType(detail, episodes.length)
+  const effectiveCover = tmdbMeta?.coverProxyUrl || detail?.cover || ''
+  const effectiveSummary = tmdbMeta?.overview || detail?.summary || ''
+  const effectiveDirector = tmdbMeta?.directors?.length ? tmdbMeta.directors.join(' / ') : (detail?.director || '')
+  const effectiveActors = tmdbMeta?.cast?.length ? tmdbMeta.cast.join(' / ') : (detail?.actors || '')
+  const tmdbRateNum = tmdbMeta?.rate ? Number.parseFloat(tmdbMeta.rate) : NaN
+  const hasTmdbRate = Number.isFinite(tmdbRateNum) && tmdbRateNum > 0
+
+  // 相似推荐 / 猜你喜欢：优先使用 TMDB 相似影片；无 TMDB 上下文或 TMDB 无推荐时回退豆瓣热门或同源推荐
+  useEffect(() => {
+    if (!sourceKey || !vodId) {
+      setSimilarItems([])
+      setSimilarIsTmdb(false)
+      return
+    }
+    if (tmdbLoading) return
+    const curTitleKey = normTitleKey(tmdbMeta?.title || detail?.title || queryTitle)
+    if (tmdbMeta && tmdbMeta.recommendations.length > 0) {
+      const picked = tmdbMeta.recommendations
+        .filter(item => item.tmdbId !== tmdbMeta.tmdbId && normTitleKey(item.title) !== curTitleKey)
+        .slice(0, 8)
+      setSimilarItems(picked)
+      setSimilarIsTmdb(true)
+      return
+    }
+    if (!detail) {
+      setSimilarItems([])
+      setSimilarIsTmdb(false)
+      return
+    }
+    let cancelled = false
+    const filterSelf = <T extends CinemaWork>(list: T[]) => list
+      .filter(item => {
+        if ('vodId' in item && item.sourceKey === detail.sourceKey && item.vodId === detail.vodId) return false
+        return !curTitleKey || normTitleKey(item.title) !== curTitleKey
+      })
+      .slice(0, 8)
+
+    void cinemaApi.doubanDiscover({
+      type: effectiveMediaType,
+      tag: '热门',
+      sort: 'recommend',
+      page: 1,
+      limit: 12,
+    })
+      .then(page => {
+        if (cancelled) return
+        const filtered = filterSelf(page.items)
+        if (filtered.length > 0) {
+          setSimilarItems(filtered)
+          setSimilarIsTmdb(false)
+          return
+        }
+        return cinemaApi.latest(detail.sourceKey, { page: 1 }).then(latest => {
+          if (!cancelled) {
+            setSimilarItems(filterSelf(latest.items))
+            setSimilarIsTmdb(false)
+          }
+        })
+      })
+      .catch(() => cinemaApi.latest(detail.sourceKey, { page: 1 })
+        .then(latest => {
+          if (!cancelled) {
+            setSimilarItems(filterSelf(latest.items))
+            setSimilarIsTmdb(false)
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setSimilarItems([])
+            setSimilarIsTmdb(false)
+          }
+        }))
+    return () => { cancelled = true }
+  }, [sourceKey, vodId, tmdbLoading, tmdbMeta, detail, queryTitle, effectiveMediaType])
+
   if (!sourceKey || !vodId) {
     return (
       <main className="watch-page watch-page-v2 is-cinema">
@@ -759,8 +877,10 @@ export default function CinemaPlay() {
     )
   }
 
-  const detailHref = detailUrlFromSource(sourceKey, vodId)
-  const displayTitle = detail?.title || queryTitle || '播放中'
+  const detailHref = tmdbType && tmdbId > 0
+    ? `/cinema/detail?provider=tmdb&type=${tmdbType}&id=${tmdbId}`
+    : detailUrlFromSource(sourceKey, vodId)
+  const displayTitle = detail?.title || tmdbMeta?.title || queryTitle || '播放中'
   const epHeading = currentEpisode?.title || (currentEpisode ? `第 ${currentEpisode.ordinal} 集` : '')
   const hasPrev = effectiveEpIdx > 0
   const hasNext = effectiveEpIdx + 1 < episodes.length
@@ -793,6 +913,17 @@ export default function CinemaPlay() {
               </span>
             )}
           </div>
+
+          {hasTmdbRate && (
+            <div className="watch-rating-pill tabular-nums" title="TMDB 影片评分">
+              <span className="wrp-score">
+                <Star size={14} fill="currentColor" />
+                {tmdbRateNum.toFixed(1)}
+              </span>
+              <span className="wrp-sep" aria-hidden="true" />
+              <span className="wrp-lbl">TMDB 评分</span>
+            </div>
+          )}
         </div>
 
         <div className="watch-head-row2">
@@ -839,7 +970,7 @@ export default function CinemaPlay() {
               src={playerSrc}
               kind={playerKind}
               resumeMs={resumeMs}
-              poster={detail?.cover || null}
+              poster={effectiveCover || null}
               overlay={playerOverlay}
               widescreen={widescreen}
               lightsOff={lightsOff}
@@ -955,8 +1086,8 @@ export default function CinemaPlay() {
             </div>
           </div>
 
-          {/* 左下方卡：剧情简介（与番剧播放页 .watch-synopsis-card 完全一致） */}
-          {detail && (detail.summary || detail.director || detail.actors) && (
+          {/* 左下方卡 1：剧情简介（与番剧播放页 .watch-synopsis-card 完全一致） */}
+          {detail && (effectiveSummary || effectiveDirector || effectiveActors) && (
             <section className="watch-synopsis-card">
               <div className="watch-card-head">
                 <h2>
@@ -965,10 +1096,10 @@ export default function CinemaPlay() {
                 </h2>
                 <Link to={detailHref} className="watch-card-more">查看完整资料 →</Link>
               </div>
-              {detail.summary && (
+              {effectiveSummary && (
                 <>
-                  <p className={'watch-syn-text' + (expandSummary ? ' is-open' : '')}>{detail.summary}</p>
-                  {detail.summary.length > 140 && (
+                  <p className={'watch-syn-text' + (expandSummary ? ' is-open' : '')}>{effectiveSummary}</p>
+                  {effectiveSummary.length > 140 && (
                     <div className="watch-syn-foot">
                       <button type="button" className="watch-ov-more" onClick={() => setExpandSummary(v => !v)}>
                         {expandSummary ? <>收起简介 <ChevronUp size={13} /></> : <>展开完整简介 <ChevronDown size={13} /></>}
@@ -977,12 +1108,37 @@ export default function CinemaPlay() {
                   )}
                 </>
               )}
-              {(detail.director || detail.actors) && (
+              {(effectiveDirector || effectiveActors) && (
                 <p className="cinema-credit">
-                  {detail.director && <span>导演：{detail.director}　</span>}
-                  {detail.actors && <span>主演：{detail.actors}</span>}
+                  {effectiveDirector && <span>导演：{effectiveDirector}　</span>}
+                  {effectiveActors && <span>主演：{effectiveActors}</span>}
                 </p>
               )}
+            </section>
+          )}
+
+          {/* 左下方卡 2：相似推荐 / 猜你喜欢（4 列海报墙，与番剧播放页 .watch-similar-section 完全一致） */}
+          {similarItems.length > 0 && (
+            <section className="watch-similar-section">
+              <div className="watch-card-head" style={{ marginBottom: 14 }}>
+                <h2>
+                  <span className="space-accent-bar is-cinema" />
+                  {similarIsTmdb ? '相似推荐' : '猜你喜欢'}
+                </h2>
+                <Link to={`/index?kind=cinema&type=${effectiveMediaType}`} className="watch-card-more">
+                  更多影视 →
+                </Link>
+              </div>
+              <div className="watch-similar-grid-4">
+                {similarItems.map(item => (
+                  <CinemaCard
+                    key={workKey(item)}
+                    item={item}
+                    mediaType={effectiveMediaType}
+                    genres={similarIsTmdb ? tmdbMeta?.genres : undefined}
+                  />
+                ))}
+              </div>
             </section>
           )}
         </div>

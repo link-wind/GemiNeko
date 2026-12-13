@@ -35,10 +35,19 @@ export function detailPlayUrl(item: CinemaWork, type?: MediaType) {
   return 'vodId' in item ? playUrl(item) : detailUrl(item, type) + '#episodes'
 }
 
-export function playUrl(item: { sourceKey: string; vodId: string; title: string }, line?: number, ordinal?: number) {
+export function playUrl(
+  item: { sourceKey: string; vodId: string; title: string },
+  line?: number,
+  ordinal?: number,
+  tmdb?: { type: MediaType; id: number } | null,
+) {
   const params = new URLSearchParams({ source: item.sourceKey, id: item.vodId, q: item.title })
   if (line !== undefined) params.set('line', String(line))
   if (ordinal !== undefined) params.set('ep', String(ordinal))
+  if (tmdb && tmdb.id > 0) {
+    params.set('tmdbType', tmdb.type)
+    params.set('tmdbId', String(tmdb.id))
+  }
   return '/cinema/play?' + params
 }
 

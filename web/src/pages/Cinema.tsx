@@ -5,7 +5,6 @@ import {
   CinemaCard,
   CinemaError,
   CinemaPosterSkeleton,
-  CinemaSourcePicker,
   NoCinemaSources,
   SourceIssues,
 } from '../components/CinemaDiscovery'
@@ -17,7 +16,6 @@ import {
   detailUrl,
   detailPlayUrl,
   poster,
-  preferredSource,
   useCinemaRequest,
   useCinemaSearchStream,
   useCinemaSources,
@@ -30,6 +28,24 @@ type HeroSlide = { item: CinemaWork; type: MediaType }
 type CinemaRankTab = 'trending' | 'top_rated' | 'douban'
 
 const FALLBACK_DOUBAN_TAGS = ['热门', '最新', '豆瓣高分', '冷门佳片', '华语', '欧美', '韩国', '日本']
+const LATEST_TARGET_COUNT = 14
+const LATEST_AGG_SOURCE_COUNT = 4
+const LATEST_FALLBACK_MAX_PAGES = 4
+const EXCLUDED_LATEST_TYPE_RE = /综艺|动漫|动画|番剧|漫剧|短剧|爽剧|短片|预告|解说|伦理|理论|写真|擦边|福利|里番|少儿|体育|赛事|演唱会|AI/i
+const MOVIE_OR_TV_TYPE_RE = /(电影|电视剧|连续剧|剧集|片$|剧$)/
+
+function isMovieOrTvType(typeName?: string | null): boolean {
+  const name = (typeName ?? '').trim()
+  if (!name || EXCLUDED_LATEST_TYPE_RE.test(name)) return false
+  return MOVIE_OR_TV_TYPE_RE.test(name)
+}
+
+function normalizeVodTitle(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]+/gu, '')
+    .trim()
+}
 
 /** 影视主页（与番剧首页 / 漫画首页统一骨架：高清 Hero + 缩略图托盘 → 70/30 精选推荐+多榜侧栏 → 专题横滑 → 最近更新 → 热门题材探索）。 */
 export default function Cinema() {
@@ -134,7 +150,6 @@ function Recommendations({ caps }: { caps: CinemaCapabilities }) {
   const hasSources = enabledSourceCount > 0
   const [recType, setRecType] = useState<MediaType>('movie')
   const [rankTab, setRankTab] = useState<CinemaRankTab>('trending')
-  const [source, setSource] = useState('')
 
   const movies = useTrends('movie', tmdb, douban)
   const series = useTrends('tv', tmdb, douban)
@@ -157,8 +172,78 @@ function Recommendations({ caps }: { caps: CinemaCapabilities }) {
   const doubanTags = useCinemaRequest(!tmdb && douban ? 'douban:tags' : null, () => cinemaApi.doubanTags('movie'))
 
   const sources = useCinemaSources(hasSources)
-  const sourceKey = source || preferredSource(sources.data ?? [])?.sourceKey || ''
-  const latest = useCinemaRequest(sourceKey || null, async () => (await cinemaApi.latest(sourceKey)).items)
+  const topSourceKeys = (() => {
+    const list = sources.data ?? []
+    if (!list.length) return []
+    const nonFailed = list.filter(s => s.lastStatus !== 'FAILED')
+    const pool = nonFailed.length ? nonFailed : list
+    return [...pool]
+      .sort((a, b) => {
+        const aOk = a.lastStatus === 'OK' ? 0 : 1
+        const bOk = b.lastStatus === 'OK' ? 0 : 1
+        return aOk - bOk || (a.lastLatencyMs ?? 99999) - (b.lastLatencyMs ?? 99999)
+      })
+      .slice(0, LATEST_AGG_SOURCE_COUNT)
+      .map(s => s.sourceKey)
+  })()
+  const latestKey = topSourceKeys.length ? `latest-agg:${topSourceKeys.join(',')}` : null
+
+  // 多源自动聚合最近更新：并发拉取最快健康片源的最新电影/电视剧，按更新时间倒序并按片名去重（无需手动选源）
+  const latest = useCinemaRequest(latestKey, async () => {
+    const settled = await Promise.allSettled(
+      topSourceKeys.map(key => cinemaApi.latest(key, { page: 1 })),
+    )
+    const succeeded: Array<{ sourceKey: string; pageCount: number; items: CinemaWork[] }> = []
+    const rawPool: Array<import('../api').CinemaVodSummary> = []
+    for (let i = 0; i < settled.length; i++) {
+      const res = settled[i]
+      if (res.status === 'fulfilled') {
+        succeeded.push({ sourceKey: topSourceKeys[i], pageCount: res.value.pageCount, items: res.value.items })
+        for (const item of res.value.items) {
+          if (isMovieOrTvType(item.typeName)) rawPool.push(item)
+        }
+      }
+    }
+    if (!succeeded.length) {
+      throw new Error('所有片源暂不可用')
+    }
+
+    const dedup = (items: Array<import('../api').CinemaVodSummary>) => {
+      const sorted = [...items].sort((a, b) => {
+        const coverDiff = Number(Boolean(b.cover)) - Number(Boolean(a.cover))
+        if (coverDiff !== 0) return coverDiff
+        return (b.updatedAt || '').localeCompare(a.updatedAt || '')
+      })
+      const out: Array<import('../api').CinemaVodSummary> = []
+      const seen = new Set<string>()
+      for (const item of sorted) {
+        const key = normalizeVodTitle(item.title) || workKey(item)
+        if (!seen.has(key)) {
+          seen.add(key)
+          out.push(item)
+        }
+      }
+      return out
+    }
+
+    let merged = dedup(rawPool)
+    // 若站点仅配置了 1–2 个片源导致首轮去重后不足 14 部，从首个可用片源续拉后续页补满
+    if (merged.length < LATEST_TARGET_COUNT) {
+      const primary = succeeded[0]
+      for (let p = 2; p <= LATEST_FALLBACK_MAX_PAGES && p <= primary.pageCount && merged.length < LATEST_TARGET_COUNT; p++) {
+        try {
+          const extra = await cinemaApi.latest(primary.sourceKey, { page: p })
+          for (const item of extra.items) {
+            if (isMovieOrTvType(item.typeName)) rawPool.push(item)
+          }
+          merged = dedup(rawPool)
+        } catch {
+          break
+        }
+      }
+    }
+    return merged.slice(0, LATEST_TARGET_COUNT)
+  })
 
   // Hero 候选：优先 TMDB 真实宽屏剧照，缺失时自动降级到海报（复用首页环境光+竖海报）
   // 电影与剧集的 TMDB 编号可相同，混合轮播始终保留各自的媒体类型。
@@ -342,17 +427,12 @@ function Recommendations({ caps }: { caps: CinemaCapabilities }) {
         </section>
       )}
 
-      {/* 最近更新（片源实时更新，满宽 7 列网格，与首页「最近更新」完全一致） */}
+      {/* 最近更新（多源自动聚合去重最新电影/剧集，满宽 7 列网格，与番剧首页一致） */}
       {hasSources && (
         <section style={{ marginTop: 30 }}>
           <div className="section-head">
             <h2>最近更新</h2>
-            <div className="row-inline">
-              {sources.data?.length ? (
-                <CinemaSourcePicker sources={sources.data} value={sourceKey} onChange={setSource} />
-              ) : null}
-              <Link to="/index?kind=cinema&channel=latest" className="muted">全部片源 →</Link>
-            </div>
+            <Link to="/index?kind=cinema&channel=latest" className="muted">全部片源 →</Link>
           </div>
           {sources.failed ? (
             <CinemaError label="暂时无法加载片源" retry={sources.retry} />
