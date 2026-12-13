@@ -1,0 +1,19 @@
+# GHCR 预构建镜像覆盖层（配合本地服务器拉模式自动更新，宿主机零编译开销）。
+# 用法：
+#   docker compose -f compose.yaml -f deploy/compose.prod.yaml -f deploy/compose.ghcr.yaml --profile full pull
+#   docker compose -f compose.yaml -f deploy/compose.prod.yaml -f deploy/compose.ghcr.yaml --profile multi run --rm migrate
+#   docker compose -f compose.yaml -f deploy/compose.prod.yaml -f deploy/compose.ghcr.yaml --profile full up -d --no-build
+#
+# 如需回滚到指定版本，在 .env 或命令行覆盖 IMAGE_TAG=sha-xxxxxxx 后重跑 deploy/update-local.sh 即可。
+services:
+  migrate:
+    image: ghcr.io/${GHCR_IMAGE_PREFIX:-link-wind/gemineko}-api:${IMAGE_TAG:-latest}
+
+  api:
+    image: ghcr.io/${GHCR_IMAGE_PREFIX:-link-wind/gemineko}-api:${IMAGE_TAG:-latest}
+
+  worker:
+    image: ghcr.io/${GHCR_IMAGE_PREFIX:-link-wind/gemineko}-worker:${IMAGE_TAG:-latest}
+
+  web:
+    image: ghcr.io/${GHCR_IMAGE_PREFIX:-link-wind/gemineko}-web:${IMAGE_TAG:-latest}
