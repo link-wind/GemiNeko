@@ -499,12 +499,14 @@ function CinemaHero({ items, genres }: {
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
   const [failed, setFailed] = useState<string[]>([])
+  const [ready, setReady] = useState('')
 
   const current = idx % items.length
   const { item, type } = items[current]
   const href = detailUrl(item, type)
   const backdrop = 'backdropProxyUrl' in item ? item.backdropProxyUrl : ''
-  const hasBanner = Boolean(backdrop && !failed.includes(backdrop))
+  const hasBanner = Boolean(backdrop && ready === backdrop && !failed.includes(backdrop))
+  const rejectBackdrop = () => setFailed(prev => prev.includes(backdrop) ? prev : [...prev, backdrop])
   const coverSrc = poster(item)
   const originalTitle = 'originalTitle' in item && item.originalTitle !== item.title ? item.originalTitle : ''
   const genreLabels = 'genreIds' in item
@@ -522,43 +524,35 @@ function CinemaHero({ items, genres }: {
 
   return (
     <section
-      className={'hero-slide cinema-hero-slide' + (hasBanner ? ' has-banner' : ' has-poster')}
+      className="hero-slide cinema-hero-slide"
       aria-label="精选推荐"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onFocus={() => setFocused(true)}
       onBlur={e => setFocused(e.currentTarget.contains(e.relatedTarget))}
     >
-      {hasBanner ? (
-        <>
-          <div
-            key={backdrop}
-            className="hero-bg is-landscape"
-            style={{ backgroundImage: `url("${backdrop}")` }}
-          />
+      <div className={`hero-artwork ${hasBanner ? 'has-banner' : 'has-poster'}`}>
+        {backdrop && !failed.includes(backdrop) && (
           <img
+            key={backdrop}
+            className="hero-landscape"
             src={backdrop}
             alt=""
-            style={{ display: 'none' }}
-            onError={() => setFailed(prev => (prev.includes(backdrop) ? prev : [...prev, backdrop]))}
+            fetchPriority="high"
+            onLoad={({ currentTarget }) => {
+              if (currentTarget.naturalWidth > currentTarget.naturalHeight) setReady(backdrop)
+              else rejectBackdrop()
+            }}
+            onError={rejectBackdrop}
           />
-        </>
-      ) : (
-        <>
-          {coverSrc && (
-            <div
-              key={workKey(item)}
-              className="hero-bg is-ambient"
-              style={{ backgroundImage: `url("${coverSrc}")` }}
-            />
-          )}
-          <Link to={href} className="hero-poster-showcase" aria-label={`查看《${item.title}》详情`}>
-            <CoverImage src={coverSrc} alt={item.title} loading="eager" fetchPriority="high" />
+        )}
+        <div className="hero-shade" />
+        {!hasBanner && coverSrc && (
+          <Link to={href} className="cinema-hero-poster" aria-label={`查看《${item.title}》详情`}>
+            <CoverImage key={coverSrc} src={coverSrc} alt="" fallbackText={item.title} loading="eager" />
           </Link>
-        </>
-      )}
-
-      <div className="hero-shade" />
+        )}
+      </div>
 
       <div className="hero-content">
         <div className="hero-badges">
@@ -591,16 +585,18 @@ function CinemaHero({ items, genres }: {
       {items.length > 1 && (
         <div className="hero-thumbs">
           {items.map(({ item: slide, type: slideType }, i) => {
-            const thumbSrc = ('backdropProxyUrl' in slide && slide.backdropProxyUrl) || poster(slide)
+            const still = 'backdropProxyUrl' in slide && slide.backdropProxyUrl
+            const thumbSrc = still && !failed.includes(still) ? still : poster(slide)
             return (
               <button
                 type="button"
                 key={slideType + workKey(slide)}
                 className={'hero-thumb' + (i === current ? ' on' : '')}
+                aria-pressed={i === current}
                 onClick={() => setIdx(i)}
                 title={slide.title}
               >
-                <CoverImage src={thumbSrc} alt={slide.title} loading="eager" />
+                <CoverImage src={thumbSrc} alt="" fallbackText={slide.title} loading="eager" />
                 <span className="hero-thumb-title">{slide.title}</span>
               </button>
             )

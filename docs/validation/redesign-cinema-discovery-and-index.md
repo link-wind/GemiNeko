@@ -95,3 +95,10 @@
 - [CinemaPlay.tsx](../../web/src/pages/CinemaPlay.tsx) 完全对齐番剧播放壳（`EpisodePlayerShell.tsx`）的 `.watch-page.watch-page-v2.is-cinema` 8:4 影院网格、双行标题头（`.watch-head-v2`）、紧贴播放器底部的 `.watch-dock` 一体化操控条（上/下集、刷新线路、HLS 去广告开关、宽屏、关灯、收藏、已看完、分享）、可展开 `.watch-synopsis-card`、右侧 `.watch-ep-dock`（20 集智能分段 + 4 列 `.watch-ep-tile` 含动态播放音柱 `.watch-eq-bars` + `.watch-line-footer`）与 `.watch-facts-card`。
 - 播放页多源切换从原同步阻塞 `cinemaApi.search` 全面切换至 `useCinemaSearchStream`（SSE 流式 + 单源缓存），从详情页进入毫秒级秒出，冷搜首条百毫秒级到达并实时展示进度，同时完整保留切源续播、HLS 去广告自动回退直连与登录态云端进度冲突处理。
 - 复测 `npm --prefix web run build`（`2.01s`）、`openspec validate --all --strict`（16/16）与 `git diff --check` 全部通过。
+
+## 2026-12-13 影视横幅回归验证
+
+- 生产旧版在 1450 × 920 的 Edge 视口下，1360 × 552 的横幅只显示 1256 × 46 的剧照。
+- 通过 Node 22 生产构建后，用独立 Edge 会话加载修复版静态资源和真实站点接口。桌面画面层覆盖 1360 × 552，390 × 844 视口下画面层为 356 × 304，四张缩略图选中态与标题一致，文案和托盘不重叠。
+- 拦截第一张剧照请求模拟失败，桌面、手机均显示完整海报。切换至下一项正常显示宽屏图。
+- 本变更通过 OpenSpec 严格校验并归档。合并后的 web-ui 规范常规校验通过，严格校验仍提示两条既有需求描述超过 500 字。

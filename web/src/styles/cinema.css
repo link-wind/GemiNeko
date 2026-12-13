@@ -63,6 +63,23 @@
   transform: translateY(-1px);
 }
 .is-cinema .hero-thumb.on { border-color: var(--cinema); }
+.cinema-hero-poster {
+  position: absolute;
+  inset: 6% 5% 126px 56%;
+  display: flex;
+  justify-content: center;
+}
+.cinema-hero-poster img, .cinema-hero-poster .cover-fallback {
+  height: 100%;
+  width: auto;
+  max-width: 100%;
+  object-fit: contain;
+  pointer-events: auto;
+  border-radius: 10px;
+}
+@media (max-width: 720px) {
+  .cinema-hero-poster { inset: 12px 16px auto; height: calc(clamp(178px, 49vw, 300px) - 24px); }
+}
 .is-cinema .section-head a:hover,
 .is-cinema .home-rank-foot-link,
 .is-cinema .home-rank-title:hover,
